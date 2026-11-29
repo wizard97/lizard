@@ -191,7 +191,8 @@ def BranchMsg():
 @bit_struct_generator
 def JumpMsg():
   return [
-      Field('bogus', 1),
+      Field('is_call', 1),
+      Field('is_return', 1),
   ]
 
 

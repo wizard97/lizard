@@ -1,7 +1,8 @@
 from pymtl import *
 from lizard.util.rtl.interface import UseInterface
 from lizard.msg.codes import ExceptionCode
-from lizard.core.rtl.messages import FetchMsg, DecodeMsg, PipelineMsgStatus
+from lizard.core.rtl.messages import FetchMsg, DecodeMsg, PipelineMsgStatus, OpClass
+from lizard.core.rtl.frontend.branch_predictor.metadata import BranchMetadataDecoder
 from lizard.core.rtl.frontend.imm_decoder import ImmDecoderInterface, ImmDecoder
 from lizard.core.rtl.frontend.sub_decoder import compose_decoders
 from lizard.core.rtl.frontend.alu_decoder import AluDecoder
@@ -26,12 +27,16 @@ def DecodeInterface():
 
 class DecodeStage(Model):
 
-  def __init__(s, decode_interface):
+  def __init__(s, decode_interface, enable_ras=False):
     UseInterface(s, decode_interface)
 
     s.imm_decoder = ImmDecoder(ImmDecoderInterface(DECODED_IMM_LEN))
 
     s.decoder = ComposedDecoder()
+    s.ras_enabled = Wire(1)
+    s.connect(s.ras_enabled, int(enable_ras))
+    s.branch_metadata = BranchMetadataDecoder()
+    s.connect(s.branch_metadata.decode_inst, s.process_in_.inst)
     s.connect(s.process_accepted, 1)
 
     s.connect(s.decoder.decode_inst, s.process_in_.inst)
@@ -60,6 +65,9 @@ class DecodeStage(Model):
           s.process_out.imm.v = s.imm_decoder.decode_imm
           s.process_out.op_class.v = s.decoder.decode_op_class
           s.process_out.pipe_msg.v = s.decoder.decode_result
+          if s.ras_enabled and s.decoder.decode_op_class == OpClass.OP_CLASS_JUMP:
+            s.process_out.jump_msg_is_call.v = s.branch_metadata.decode_is_call
+            s.process_out.jump_msg_is_return.v = s.branch_metadata.decode_is_return
         else:
           s.process_out.hdr_status.v = PipelineMsgStatus.PIPELINE_MSG_STATUS_EXCEPTION_RAISED
           s.process_out.exception_info_mcause.v = ExceptionCode.ILLEGAL_INSTRUCTION

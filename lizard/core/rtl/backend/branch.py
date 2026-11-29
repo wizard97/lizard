@@ -1,5 +1,6 @@
 from pymtl import *
 from lizard.util.rtl.interface import UseInterface
+from lizard.core.rtl.frontend.branch_predictor.interface import ReportResolvedBranchSpec
 from lizard.util.rtl.method import MethodSpec
 from lizard.util.rtl.comparator import Comparator, ComparatorInterface, CMPFunc
 from lizard.util.rtl.lookup_table import LookupTable, LookupTableInterface
@@ -39,17 +40,7 @@ class BranchStage(Model):
             call=True,
             rdy=False,
         ),
-        MethodSpec(
-            'btb_write',
-            args={
-                'key': XLEN,
-                'remove': Bits(1),
-                'value': XLEN,
-            },
-            rets=None,
-            call=True,
-            rdy=False,
-        ),
+        ReportResolvedBranchSpec(),
     )
 
     s.connect(s.process_accepted, 1)
@@ -129,11 +120,17 @@ class BranchStage(Model):
       s.process_out.areg_d.v = s.msg_.areg_d
 
     @s.combinational
-    def update_btb():
-      s.btb_write_key.v = s.msg_.hdr_pc
-      s.btb_write_value.v = s.branch_target_
-      s.btb_write_remove.v = not s.take_branch_
-      s.btb_write_call.v = s.process_call
+    def report_branch():
+      s.report_resolved_branch_pc.v = s.msg_.hdr_pc
+      s.report_resolved_branch_target.v = s.branch_target_
+      s.report_resolved_branch_taken.v = s.take_branch_
+      # BranchKind.CONDITIONAL is encoded as the conditional bit.
+      s.report_resolved_branch_kind.v = s.msg_.op_class == OpClass.OP_CLASS_BRANCH
+      s.report_resolved_branch_is_call.v = (
+          s.msg_.op_class == OpClass.OP_CLASS_JUMP and s.msg_.jump_msg_is_call)
+      s.report_resolved_branch_is_return.v = (
+          s.msg_.op_class == OpClass.OP_CLASS_JUMP and s.msg_.jump_msg_is_return)
+      s.report_resolved_branch_call.v = s.process_call
 
   def line_trace(s):
     return s.process_in_.hdr_seq.hex()[2:]
