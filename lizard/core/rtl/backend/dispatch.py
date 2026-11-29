@@ -69,4 +69,5 @@ def DispatchDropController():
                               KillType(MAX_SPEC_DEPTH)))
 
 
-Dispatch = gen_stage(DispatchStage, DispatchDropController)
+Dispatch = gen_stage(DispatchStage, DispatchDropController,
+                     drop_input=True)

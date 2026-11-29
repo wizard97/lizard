@@ -1,11 +1,10 @@
 from pymtl import *
 from lizard.util.rtl.interface import Interface, UseInterface, IncludeAll
 from lizard.util.rtl.method import MethodSpec
-from lizard.util.rtl.issue_queue import CompactingIssueQueue, IssueQueueInterface, AbstractIssueType
+from lizard.util.rtl.issue_queue import AbstractIssueType, CompactingIssueQueue, IssueQueueInterface
 from lizard.util.rtl.pipeline_stage import PipelineStageInterface
 from lizard.bitutil import clog2
 from lizard.core.rtl.messages import RenameMsg, IssueMsg, PipelineMsgStatus, MemFunc
-from lizard.core.rtl.kill_unit import KillDropController, KillDropControllerInterface
 from lizard.core.rtl.controlflow import KillType
 from lizard.config.general import *
 from lizard.util.rtl.types import Array
@@ -80,8 +79,7 @@ class Issue(Model):
                num_pregs,
                num_slots,
                num_updated,
-               set_ordered=IssueOutOfOrder,
-               bypass_ready=True):
+               set_ordered=IssueOutOfOrder):
 
     UseInterface(s, interface)
     s.NumPregs = num_pregs
@@ -132,13 +130,12 @@ class Issue(Model):
     # TODO, Instead of opaque being OutMsg, remove rs1 and rs2 from message
     SlotType = AbstractIssueType(preg_nbits, IssueMsg(), branch_mask_nbits)
 
-    def make_kill():
-      return KillDropController(KillDropControllerInterface(branch_mask_nbits))
-
+    queue_interface = IssueQueueInterface(
+        SlotType(), s.interface.KillArgType, num_updated, ordered=True)
     s.iq = CompactingIssueQueue(
-        IssueQueueInterface(
-            SlotType(), s.interface.KillArgType, num_updated, ordered=True),
-        make_kill, num_slots, bypass_ready)
+        queue_interface,
+        num_slots,
+        registered_credit=set_ordered is IssueOutOfOrder)
 
     # Connect up ordered module
     s.set_ordered = set_ordered()
