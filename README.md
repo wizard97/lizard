@@ -11,6 +11,10 @@ It can meet timing at 350 MHz in a 45 nm standard cell-based design flow.
 
 Detailed information about the design of the core is [available in the report](https://github.com/cornell-brg/lizard/releases/download/v1.0.0/lizard-core-report.pdf).
 
+The [Colorlight i9 FPGA demo](fpga/demo/README.md) uses the compact core
+with instruction and data caches, and includes an LED smoke test and a
+cycle-accurate Doom replay.
+
 ## Installation
 
 ### Perquisites
