@@ -3,7 +3,7 @@ from lizard.util.rtl.interface import UseInterface
 from lizard.core.rtl.backend.multiply import MultDropController
 from lizard.core.rtl.messages import MFunc, MVariant, DispatchMsg, ExecuteMsg, MMsg
 from lizard.util.rtl.pipeline_stage import PipelineStageInterface, gen_valid_value_manager
-from lizard.util.rtl.divide import DivideInterface, NonRestoringDivider
+from lizard.util.rtl.divide import DivideInterface, NonRestoringDivider, Radix16Divider
 from lizard.core.rtl.controlflow import KillType
 from lizard.config.general import *
 
@@ -24,7 +24,10 @@ class Div(Model):
         for m in PipelineStageInterface(DispatchMsg(), None).methods.values()
     ])
 
-    s.divider = NonRestoringDivider(DivideInterface(XLEN), DIV_NSTEPS)
+    if USE_RADIX16_DIVIDER:
+      s.divider = Radix16Divider(DivideInterface(XLEN))
+    else:
+      s.divider = NonRestoringDivider(DivideInterface(XLEN), DIV_NSTEPS)
 
     s.vvm = gen_valid_value_manager(MultDropController)()
     s.can_take_input = Wire(1)
