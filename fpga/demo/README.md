@@ -41,13 +41,14 @@ Install PyMTL with its Python 2 dependencies or put the checkout on
 plus Yosys, nextpnr-ecp5, and Project Trellis for the board build.
 
 From the Lizard checkout, generate the compact core and apply the
-FPGA-specific SystemVerilog adaptations:
+FPGA-specific SystemVerilog adaptations. The translator pins module
+names that legacy PyMTL bases on Python function addresses.
 
 ```sh
 cd fpga/demo
 mkdir -p build
 cd build
-PYTHONPATH="$(cd ../../.. && pwd)${PYTHONPATH:+:$PYTHONPATH}" \
+PYTHONHASHSEED=0 PYTHONPATH="$(cd ../../.. && pwd)${PYTHONPATH:+:$PYTHONPATH}" \
     python2 ../gen_rtl.py --issue 8 --mem-issue 4 --rob 16 --pregs 48
 cd ..
 python3 -E prepare_rtl.py build/proc.sv build/core-cache-board.sv
@@ -56,8 +57,9 @@ python3 -E distributed_preg.py build/core2-ff.sv build/core2.sv
 python3 -E attach_btb.py build/core2.sv build/frontend.sv
 ```
 
-Simulate the board top, map the design to ECP5 cells, route it with a
-25 MHz constraint, and pack the resulting configuration:
+Simulate the board top, map the design to ECP5 cells, then route and
+pack the resulting configuration. The 27.5 MHz routing constraint
+checks timing margin for the board's 25 MHz oscillator.
 
 ```sh
 rtl="build/frontend.sv lizard_icache.sv lizard_dcache.sv lizard_btb.sv lizard_cached.sv lizard_i9_cached.sv"
@@ -65,9 +67,27 @@ env -u PYTHONPATH -u PYTHONHOME verilator --binary --timing -Wno-fatal -j 4 \
     --top-module board_smoke_tb --Mdir build/board-obj $rtl board_smoke_tb.sv
 build/board-obj/Vboard_smoke_tb
 yosys -p "read_verilog -sv $rtl; chparam -set BTB_INDEX_BITS 6 -set ICACHE_INDEX_BITS 10 lizard_i9_cached; synth_ecp5 -top lizard_i9_cached -json build/mapped.json"
-nextpnr-ecp5 --45k --package CABGA381 --speed 6 --freq 25 --seed 3 --threads 2 \
-    --parallel-refine --router router2 --lpf board.lpf --json build/mapped.json \
+sed 's/25 MHz/27.5 MHz/' board.lpf > build/board-timing.lpf
+nextpnr-ecp5 --45k --package CABGA381 --speed 6 --freq 27.5 --seed 3 --threads 2 \
+    --parallel-refine --placer-heap-timingweight 20 --router router2 \
+    --lpf build/board-timing.lpf --json build/mapped.json --write build/candidate.json \
     --textcfg build/routed.config --report build/timing.json
+```
+
+Parallel placement can produce different timing across runs with the
+same seed. If the first route completes below 27.5 MHz, run
+timing-driven routing with the saved placement.
+
+```sh
+python3 -E reuse_placement.py build/candidate.json build/placed.json
+nextpnr-ecp5 --45k --package CABGA381 --speed 6 --freq 27.5 --threads 1 \
+    --no-pack --no-place --router router2 --tmg-ripup --json build/placed.json \
+    --textcfg build/routed.config --report build/timing.json
+```
+
+Pack the bitstream once nextpnr reports that timing passed.
+
+```sh
 ecppack --compress build/routed.config build/lizard_i9_frontend_smoke.bit
 ```
 
@@ -77,15 +97,17 @@ index widths. BTB widths 5 through 7 give 32 through 128 entries.
 I-cache widths 8 through 11 give 4 through 32 KiB. Use `SEED` to
 override the routing seed.
 
-The seed-3 route reached 25.55 MHz with Yosys 0.71+140 and
-nextpnr-ecp5 0.11.1-132. It used 28,957 of 43,848 combinational
-cells and 16 of 108 block RAMs. The LED result was checked in simulation.
+The best seed-3 route reached 28.47 MHz with Yosys 0.71+140 and
+nextpnr-ecp5 0.11.1-132. Timing-driven rip-up brought a separate seed-3
+placement from 27.39 MHz to 27.61 MHz. The design used 28,957 of
+43,848 combinational cells and 16 of 108 block RAMs. The LED result
+was checked in simulation.
 
 ## Cached-core regression
 
 The benchmark uses bare-metal RV64 GCC 14.2 and the pinned PureDOOM
 checkout for the guest source and shareware WAD. Run it from
-`fpga/demo`:
+`fpga/demo`.
 
 ```sh
 git clone https://github.com/Daivuk/PureDOOM.git build/PureDOOM

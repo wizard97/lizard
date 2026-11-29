@@ -11,6 +11,15 @@ from pymtl.tools.translation import verilog
 from lizard.bitutil import clog2
 from lizard.config import general
 
+
+def stabilize_module_names(model, aliases):
+    """Remove process-specific PyMTL names before passing RTL to synthesis."""
+    model.class_name = aliases.get(model.class_name, model.class_name)
+    model.to_hash = re.sub(r"(?<= at )0x[0-9a-f]+(?=>)", "<address>", model.to_hash)
+    for child in model.get_submodules():
+        stabilize_module_names(child, aliases)
+
+
 parser = argparse.ArgumentParser()
 parser.add_argument('--issue', type=int, default=16)
 parser.add_argument('--mem-issue', type=int, default=8)
@@ -53,6 +62,20 @@ for msg, layout in (
 cpu = Proc(ProcInterface(), bus.MemMsg)
 cpu.explicit_modulename = 'proc'
 cpu.elaborate()
+# PyMTL hashes the address of callable constructor arguments into their
+# module names. Retain the archived board build's names for those models
+# so independent translations feed the same names to synthesis.
+aliases = {
+    cpu.alu.class_name: 'ForwardingPipelineStage_0x3bdff727d5a46551',
+    cpu.m_pipe.mult.class_name: 'PipelineWrapper_0x65963fdc5e433f04',
+    cpu.io_issue.iq.class_name: 'CompactingIssueQueue_0x5432e55168c8a13e',
+    cpu.io_issue.iq.slots_[0].class_name: 'GenericIssueSlot_0x39c0659d8da1491b',
+    cpu.mem.class_name: 'PipelineWrapper_0x36e71933db16ed45',
+    cpu.commit.rob.class_name: 'ReorderBuffer_0x4492a7f4fb154f35',
+    cpu.oo_issue.iq.class_name: 'CompactingIssueQueue_0x17399ea35d5e509',
+    cpu.oo_issue.iq.slots_[0].class_name: 'GenericIssueSlot_0x69651f5df44550c',
+}
+stabilize_module_names(cpu, aliases)
 source = StringIO()
 verilog.translate(cpu, source)
 # Match upstream gen_verilog.py's SystemVerilog conversion.

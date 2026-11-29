@@ -7,7 +7,7 @@ mkdir -p build
 (
     cd build
     export PYTHONPATH="$repo${PYTHONPATH:+:$PYTHONPATH}"
-    "${PYTHON2:-python2}" "$demo/gen_rtl.py" --issue 8 --mem-issue 4 --rob 16 --pregs 48
+    PYTHONHASHSEED=0 "${PYTHON2:-python2}" "$demo/gen_rtl.py" --issue 8 --mem-issue 4 --rob 16 --pregs 48
 )
 python3 -E prepare_rtl.py build/proc.sv build/core-cache-board.sv
 python3 -E nb_core.py build/core-cache-board.sv build/core2-ff.sv --load-slots 2
