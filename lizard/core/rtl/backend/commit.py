@@ -142,6 +142,25 @@ class Commit(Model):
         ),
     )
 
+    if NATIVE_CORE:
+      s.fence_done = InPort(1)
+      s.fence_request = OutPort(1)
+      s.retired = OutPort(1)
+
+      @s.combinational
+      def fence():
+        s.fence_request.v = (s.cflow_get_head_rdy and s.rob.check_done_is_rdy and
+                            s.rob.peek_value.hdr_status ==
+                            PipelineMsgStatus.PIPELINE_MSG_STATUS_VALID and
+                            s.rob.peek_value.hdr_fence)
+        s.retired.v = s.rob_remove and not s.is_exception
+
+    s.fence_wait = Wire(1)
+    if NATIVE_CORE:
+      s.connect(s.fence_wait, s.fence_done)
+    else:
+      s.connect(s.fence_wait, 1)
+
     s.advance = Wire(1)
     s.rob_remove = Wire(1)
     s.seq_num = Wire(s.SeqIdxNbits)
@@ -186,7 +205,7 @@ class Commit(Model):
 
       if s.rob.peek_value.hdr_status == PipelineMsgStatus.PIPELINE_MSG_STATUS_VALID:
         if s.rob.peek_value.hdr_fence:
-          s.wait_for_fence.v = not s.store_acks_outstanding_ret
+          s.wait_for_fence.v = s.fence_wait and not s.store_acks_outstanding_ret
         if s.rob.peek_value.hdr_is_store:
           # Make sure the store data is available before we commit it
           s.wait_for_store.v = s.send_store_rdy and s.store_data_available_ret

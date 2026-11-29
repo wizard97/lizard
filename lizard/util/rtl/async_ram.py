@@ -118,3 +118,32 @@ class AsynchronousRAM(Model):
 
   def line_trace(s):
     return ":".join(["{}".format(x) for x in s.regs])
+
+
+class ValidatedRAM(Model):
+
+  def __init__(s, interface):
+    UseInterface(s, interface)
+    num_words = s.interface.NumWords
+    ports = len(s.read_data)
+    assert len(s.write_data) == 1
+    s.words = [Wire(s.interface.Data) for _ in range(num_words)]
+    s.written = [Wire(1) for _ in range(num_words)]
+
+    @s.combinational
+    def read():
+      for i in range(ports):
+        s.read_data[i].v = 0
+        if s.written[s.read_addr[i]]:
+          s.read_data[i].v = s.words[s.read_addr[i]]
+        if s.write_call[0] and s.write_addr[0] == s.read_addr[i]:
+          s.read_data[i].v = s.write_data[0]
+
+    @s.tick_rtl
+    def write():
+      if s.reset:
+        for i in range(num_words):
+          s.written[i].n = 0
+      elif s.write_call[0]:
+        s.words[s.write_addr[0]].n = s.write_data[0]
+        s.written[s.write_addr[0]].n = 1

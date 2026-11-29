@@ -3,7 +3,7 @@ from lizard.util.rtl.interface import Interface, UseInterface
 from lizard.util.rtl.method import MethodSpec
 from lizard.util.rtl.types import canonicalize_type
 from lizard.util.rtl.registerfile import RegisterFile
-from lizard.util.rtl.overlap_checker import OverlapChecker, OverlapCheckerInterface
+from lizard.util.rtl.overlap_checker import AlignedOverlapChecker, OverlapChecker, OverlapCheckerInterface
 from lizard.util.rtl.logic import LogicOperatorInterface, Or
 from lizard.core.rtl.memory_arbiter import MemoryArbiterInterface, MemoryArbiter
 from lizard.bitutil import clog2, clog2nz
@@ -126,7 +126,7 @@ def AddrSizePair(addr_len, size_len):
 
 class MemoryFlowManager(Model):
 
-  def __init__(s, interface, MemMsg):
+  def __init__(s, interface, MemMsg, store_credits=0):
     UseInterface(s, interface)
 
     s.require(
@@ -157,15 +157,23 @@ class MemoryFlowManager(Model):
     s.data_valid_table = RegisterFile(
         Bits(1), s.interface.nslots, 1, 2, False, False,
         [0] * s.interface.nslots)
+    overlap = AlignedOverlapChecker if store_credits else OverlapChecker
     s.overlap_checkers = [
-        OverlapChecker(
+        overlap(
             OverlapCheckerInterface(s.interface.Addr.nbits,
                                     s.interface.max_size))
         for _ in range(s.interface.nslots)
     ]
     s.memory_arbiter = MemoryArbiter(
         MemoryArbiterInterface(s.interface.Addr, s.interface.Size,
-                               s.interface.Data), MemMsg)
+                               s.interface.Data), MemMsg, store_credits)
+    if store_credits:
+      s.send_load_tag = InPort(2)
+      s.recv_load_tag = OutPort(2)
+      s.core_turnover = InPort(1)
+      s.connect(s.memory_arbiter.send_load_tag, s.send_load_tag)
+      s.connect(s.recv_load_tag, s.memory_arbiter.recv_load_tag)
+      s.connect(s.memory_arbiter.core_turnover, s.core_turnover)
     s.connect_m(s.memory_arbiter.mb_send, s.mb_send)
     s.connect_m(s.memory_arbiter.mb_recv, s.mb_recv)
     s.connect_m(s.memory_arbiter.store_acks_outstanding,

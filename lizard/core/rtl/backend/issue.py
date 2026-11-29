@@ -1,7 +1,7 @@
 from pymtl import *
 from lizard.util.rtl.interface import Interface, UseInterface, IncludeAll
 from lizard.util.rtl.method import MethodSpec
-from lizard.util.rtl.issue_queue import CompactingIssueQueue, IssueQueueInterface, AbstractIssueType
+from lizard.util.rtl.issue_queue import CompactIssueQueue, CompactingIssueQueue, IssueQueueInterface, AbstractIssueType
 from lizard.util.rtl.pipeline_stage import PipelineStageInterface
 from lizard.bitutil import clog2
 from lizard.core.rtl.messages import RenameMsg, IssueMsg, PipelineMsgStatus, MemFunc
@@ -135,10 +135,14 @@ class Issue(Model):
     def make_kill():
       return KillDropController(KillDropControllerInterface(branch_mask_nbits))
 
-    s.iq = CompactingIssueQueue(
-        IssueQueueInterface(
-            SlotType(), s.interface.KillArgType, num_updated, ordered=True),
-        make_kill, num_slots, bypass_ready)
+    queue_interface = IssueQueueInterface(
+        SlotType(), s.interface.KillArgType, num_updated, ordered=True)
+    if NATIVE_CORE and COMPACT_ISSUE:
+      s.iq = CompactIssueQueue(queue_interface, num_slots,
+                               set_ordered is IssueOutOfOrder, LATE_ISSUE_KILL)
+    else:
+      s.iq = CompactingIssueQueue(queue_interface, make_kill, num_slots,
+                                  bypass_ready)
 
     # Connect up ordered module
     s.set_ordered = set_ordered()

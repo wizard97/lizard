@@ -6,9 +6,9 @@ from lizard.util.rtl.method import MethodSpec
 from lizard.util.rtl.mux import Mux
 from lizard.util.rtl.types import Array
 from lizard.util.rtl.packers import Packer
-from lizard.util.rtl.snapshotting_freelist import SnapshottingFreeList
+from lizard.util.rtl.snapshotting_freelist import SnapshottingFreeList, StoreCheckpointFreeList
 from lizard.util.rtl.registerfile import RegisterFile
-from lizard.util.rtl.async_ram import AsynchronousRAM, AsynchronousRAMInterface
+from lizard.util.rtl.async_ram import AsynchronousRAM, AsynchronousRAMInterface, ValidatedRAM
 from lizard.core.rtl.renametable import RenameTableInterface, RenameTable
 from lizard.bitutil import clog2nz
 
@@ -205,7 +205,7 @@ class DataFlowManagerInterface(Interface):
 
 class DataFlowManager(Model):
 
-  def __init__(s, dflow_interface):
+  def __init__(s, dflow_interface, native=False):
     UseInterface(s, dflow_interface)
     dlen = s.interface.DataLen
     naregs = s.interface.NumAregs
@@ -229,8 +229,15 @@ class DataFlowManager(Model):
         num_dst_ports,
         nsnapshots,
         used_slots_initial=naregs - 1)
-    s.store_ids = SnapshottingFreeList(nstore_queue, num_dst_ports,
-                                       num_dst_ports, nsnapshots)
+    if native and num_dst_ports == 1:
+      s.store_ids = StoreCheckpointFreeList(nstore_queue, nsnapshots)
+      s.active_branches = InPort(nsnapshots)
+      s.ended_branches = InPort(nsnapshots)
+      s.connect(s.store_ids.active_branches, s.active_branches)
+      s.connect(s.store_ids.ended_branches, s.ended_branches)
+    else:
+      s.store_ids = SnapshottingFreeList(nstore_queue, num_dst_ports,
+                                         num_dst_ports, nsnapshots)
     # arch_used_pregs tracks the physical registers used by the current architectural state
     # arch_used_pregs[i] is 1 if preg i is used by the arf, and 0 otherwise
     # on reset, the ARF is backed by pregs [0, naregs - 1]
@@ -265,16 +272,12 @@ class DataFlowManager(Model):
     # Number of read ports is the same as number of source ports
     # Number of write ports is the same as number of dest ports
     # Writes are bypassed before reads, and the dump/set is not used
-    s.preg_file = AsynchronousRAM(
-        AsynchronousRAMInterface(
-            Bits(dlen),
-            npregs,
-            num_is_ready_ports,
-            num_dst_ports,
-            True,
-        ),
-        reset_values=0,
-    )
+    preg_interface = AsynchronousRAMInterface(
+        Bits(dlen), npregs, num_is_ready_ports, num_dst_ports, True)
+    if native:
+      s.preg_file = ValidatedRAM(preg_interface)
+    else:
+      s.preg_file = AsynchronousRAM(preg_interface, reset_values=0)
     # 2 write ports are needed for every dst port:
     # The second set to update all the destination states during issue,
     # (get_dst), and the first set to write the computed value

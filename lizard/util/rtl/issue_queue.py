@@ -294,7 +294,7 @@ class CompactingIssueQueue(Model):
     s.do_shift_ = [Wire(1) for _ in range(num_slots - 1)]
     s.will_issue_ = [Wire(1) for _ in range(num_slots)]
 
-    s.prev_rdy_ = Wire(num_slots)
+    s.slot_ready_ = Wire(num_slots)
     s.first_rdy_ = Wire(num_slots)
 
     # PYMTL-BROKEN: array -> bitstruct -> element assignment broken
@@ -327,24 +327,35 @@ class CompactingIssueQueue(Model):
           else:  # Otherwise only need to make sure there is not aordered predecessor
             s.wait_pred[i].v = s.prev_ordered[i]
 
-    @s.combinational
-    def set_first_rdy():
-      s.prev_rdy_[0].v = s.slots_[0].status_ready
-      s.first_rdy_[0].v = s.slots_[0].status_ready
+    # Only the oldest ready slot can select a word. Express the prefix as
+    # a reduction so the mapper can balance it, then use a one-hot OR tree.
+    for i in range(num_slots):
+      s.connect(s.slot_ready_[i], s.slots_[i].status_ready)
 
     @s.combinational
-    def set_first_rdy():
-      for i in range(1, num_slots):
-        s.prev_rdy_[i].v = s.prev_rdy_[i - 1].v or s.slots_[i].status_ready
-        s.first_rdy_[i].v.v = not s.prev_rdy_[i -
-                                              1].v and s.slots_[i].status_ready
+    def select_first_slot():
+      s.first_rdy_[0].v = s.slot_ready_[0]
 
-    @s.combinational
-    def mux_output():
-      s.remove_value.v = 0
-      for i in range(num_slots):
-        if s.first_rdy_[i]:
-          s.remove_value.v = s.slots_[i].peek_value
+    for i in range(1, num_slots):
+
+      @s.combinational
+      def select_ready_slot(i=i):
+        s.first_rdy_[i].v = s.slot_ready_[i] and not reduce_or(s.slot_ready_[:i])
+
+    s.remove_tree_ = [Wire(s.interface.SlotType) for _ in range(2 * num_slots - 1)]
+    for i in range(num_slots):
+
+      @s.combinational
+      def mask_output(i=i, leaf=num_slots - 1 + i):
+        s.remove_tree_[leaf].v = s.slots_[i].peek_value if s.first_rdy_[i] else 0
+
+    for i in range(num_slots - 1):
+
+      @s.combinational
+      def combine_output(i=i, left=2 * i + 1, right=2 * i + 2):
+        s.remove_tree_[i].v = s.remove_tree_[left] | s.remove_tree_[right]
+
+    s.connect(s.remove_value, s.remove_tree_[0])
 
     @s.combinational
     def last_slot_input():
@@ -446,3 +457,134 @@ class CompactingIssueQueue(Model):
 
   def line_trace(s):
     return ":".join(["{}".format(x.valid_out) for x in s.slots_])
+
+
+class CompactIssueQueue(Model):
+
+  def __init__(s, interface, num_slots, registered_credit, late_kill=False):
+    UseInterface(s, interface)
+    last = num_slots - 1
+    notifications = s.interface.NumNotify
+    fields = s.interface.SlotType._bitfields
+    src0_lo, src0_hi = fields['src0'].start, fields['src0'].stop
+    src1_lo, src1_hi = fields['src1'].start, fields['src1'].stop
+    rdy0 = fields['src0_rdy'].start
+    rdy1 = fields['src1_rdy'].start
+    ordered_bit = fields['ordered'].start
+    mask_lo, mask_hi = fields['kill_opaque'].start, fields['kill_opaque'].stop
+    s.slot = [Wire(s.interface.SlotType) for _ in range(num_slots + 1)]
+    s.payload = [Wire(s.interface.SlotType) for _ in range(num_slots)]
+    s.next_payload = [Wire(s.interface.SlotType) for _ in range(num_slots)]
+    s.live = Wire(num_slots)
+    s.resident = Wire(num_slots)
+    s.late_kill = Wire(1)
+    s.connect(s.late_kill, int(late_kill))
+    s.selected = [Wire(s.interface.SlotType) for _ in range(num_slots)]
+    s.ready = Wire(num_slots)
+    s.ordered = Wire(num_slots)
+    s.occupied = [Wire(1) for _ in range(num_slots)]
+    s.killed = [Wire(1) for _ in range(num_slots)]
+    s.shift_in = [Wire(1) for _ in range(num_slots)]
+    s.shift_out = [Wire(1) for _ in range(num_slots)]
+    s.issue = [Wire(1) for _ in range(num_slots)]
+    s.grant = Wire(num_slots)
+    s.occupancy = Wire(num_slots)
+    s.tree = [Wire(s.interface.SlotType) for _ in range(2 * num_slots - 1)]
+    s.add_wake0 = Wire(notifications)
+    s.add_wake1 = Wire(notifications)
+    s.wake0 = [Wire(notifications) for _ in range(num_slots)]
+    s.wake1 = [Wire(notifications) for _ in range(num_slots)]
+    s.connect(s.remove_value, s.tree[0])
+
+    @s.combinational
+    def insert():
+      s.shift_out[0].v = 0
+      s.shift_in[last].v = s.add_call
+      for j in range(notifications):
+        s.add_wake0[j].v = s.notify_call[j] and s.notify_tag[j] == s.add_value.src0
+        s.add_wake1[j].v = s.notify_call[j] and s.notify_tag[j] == s.add_value.src1
+      s.slot[num_slots].v = s.add_value
+      s.slot[num_slots][rdy0].v = (
+          not s.add_value.src0_val or s.add_value.src0_rdy or s.add_wake0 != 0)
+      s.slot[num_slots][rdy1].v = (
+          not s.add_value.src1_val or s.add_value.src1_rdy or s.add_wake1 != 0)
+      s.remove_rdy.v = s.grant != 0
+
+    if registered_credit:
+
+      @s.combinational
+      def add_credit():
+        s.add_rdy.v = not reduce_and(s.occupancy)
+    else:
+
+      @s.combinational
+      def add_credit():
+        s.add_rdy.v = not s.resident[last] or s.shift_out[last] or s.issue[last]
+
+    for i in range(num_slots):
+      @s.combinational
+      def slot(i=i, j=i + 1):
+        s.occupancy[i].v = s.occupied[i]
+        for n in range(notifications):
+          s.wake0[i][n].v = s.notify_call[n] and s.notify_tag[n] == s.payload[i][src0_lo:src0_hi]
+          s.wake1[i][n].v = s.notify_call[n] and s.notify_tag[n] == s.payload[i][src1_lo:src1_hi]
+        s.killed[i].v = s.kill_notify_msg.force or (
+            (s.payload[i][mask_lo:mask_hi] & s.kill_notify_msg.kill_mask) != 0)
+        s.live[i].v = s.occupied[i] and not s.killed[i]
+        s.resident[i].v = s.occupied[i] if s.late_kill else s.live[i]
+        s.ready[i].v = s.resident[i] and s.payload[i][rdy0] and s.payload[i][rdy1]
+        s.ordered[i].v = s.payload[i][ordered_bit]
+        s.slot[i].v = s.payload[i]
+        s.slot[i][mask_lo:mask_hi].v = s.payload[i][mask_lo:mask_hi] & ~s.kill_notify_msg.clear_mask
+        s.slot[i][rdy0].v = s.payload[i][rdy0] or s.wake0[i] != 0
+        s.slot[i][rdy1].v = s.payload[i][rdy1] or s.wake1[i] != 0
+        s.selected[i].v = s.slot[i]
+        if s.late_kill:
+          s.selected[i][mask_lo:mask_hi].v = s.payload[i][mask_lo:mask_hi]
+        s.next_payload[i].v = s.slot[j] if s.shift_in[i] else s.slot[i]
+        s.issue[i].v = s.grant[i] and s.remove_call
+
+      if i == 0:
+        s.connect_wire(s.grant[0], s.ready[0])
+      else:
+
+        @s.combinational
+        def grant(i=i):
+          s.grant[i].v = (s.ready[i] and not reduce_or(s.ready[0:i]) and
+                          (s.resident[0:i] & s.ordered[0:i]) == 0 and
+                          (not s.ordered[i] or s.resident[0:i] == 0))
+
+      if i < last:
+
+        @s.combinational
+        def shift(i=i, j=i + 1):
+          s.shift_in[i].v = ((not s.resident[i] or s.issue[i] or s.shift_out[i]) and
+                             s.resident[j] and not s.issue[j])
+
+      if i > 0:
+
+        @s.combinational
+        def remove_slot(i=i, prev=i - 1):
+          s.shift_out[i].v = s.shift_in[prev]
+
+      @s.combinational
+      def select(i=i, leaf=last + i):
+        s.tree[leaf].v = s.selected[i] if s.grant[i] else 0
+
+      @s.tick_rtl
+      def advance(i=i, j=min(i + 1, last)):
+        if s.reset:
+          s.occupied[i].n = 0
+        else:
+          if s.shift_in[i]:
+            s.occupied[i].n = i == last or not s.killed[j]
+          elif s.killed[i] or s.issue[i] or s.shift_out[i]:
+            s.occupied[i].n = 0
+          if s.occupied[i] or s.shift_in[i]:
+            s.payload[i].n = s.next_payload[i]
+
+    for i in range(last):
+
+      @s.combinational
+      def combine(i=i, left=2*i + 1, right=2*i + 2):
+        s.tree[i].v = s.tree[left] | s.tree[right]

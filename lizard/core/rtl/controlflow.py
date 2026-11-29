@@ -108,7 +108,7 @@ class ControlFlowManagerInterface(Interface):
 
 class ControlFlowManager(Model):
 
-  def __init__(s, cflow_interface, reset_vector):
+  def __init__(s, cflow_interface, reset_vector, native=False):
     UseInterface(s, cflow_interface)
     xlen = s.interface.DataLen
     seqidx_nbits = s.interface.SeqIdxNbits
@@ -181,6 +181,18 @@ class ControlFlowManager(Model):
     # Redirects caused by exceptions, traps, etc...
     s.commit_redirect_ = Wire(1)
     s.commit_redirect_target_ = Wire(xlen)
+    if native:
+      s.branch_mispredict = OutPort(1)
+      s.commit_flush = OutPort(1)
+      s.active_branches = OutPort(specmask_nbits)
+      s.ended_branches = OutPort(specmask_nbits)
+
+      @s.combinational
+      def branch_masks():
+        s.active_branches.v = s.bmask.read_data
+        s.ended_branches.v = s.clear_mask_ | s.kill_mask_
+      s.connect(s.branch_mispredict, s.branch_redirect_)
+      s.connect(s.commit_flush, s.commit_redirect_)
 
     # Note that these signals are guaranteed to be zero if register_call = 0
     s.register_success_ = Wire(1)

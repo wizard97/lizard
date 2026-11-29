@@ -3,6 +3,7 @@ from lizard.util.rtl.interface import Interface, UseInterface
 from lizard.util.rtl.method import MethodSpec
 from lizard.util.rtl.register import Register, RegisterInterface
 from lizard.mem.rtl.memory_bus import MemMsgType
+from lizard.bitutil import clog2nz
 
 
 class MemoryArbiterInterface(Interface):
@@ -57,7 +58,7 @@ class MemoryArbiterInterface(Interface):
 
 class MemoryArbiter(Model):
 
-  def __init__(s, interface, MemMsg):
+  def __init__(s, interface, MemMsg, store_credits=0):
     UseInterface(s, interface)
 
     s.require(
@@ -76,6 +77,10 @@ class MemoryArbiter(Model):
             rdy=True,
         ),
     )
+
+    if store_credits:
+      s.add_credits(store_credits)
+      return
 
     s.store_in_flight = Register(RegisterInterface(Bits(1)))
     s.store_in_flight_after_recv = Wire(1)
@@ -132,3 +137,56 @@ class MemoryArbiter(Model):
         s.store_in_flight.write_data.v = s.store_in_flight_after_recv
 
     s.connect(s.store_acks_outstanding_ret, s.store_in_flight_after_recv)
+
+
+  def add_credits(s, store_credits):
+    s.send_load_tag = InPort(2)
+    s.recv_load_tag = OutPort(2)
+    s.core_turnover = InPort(1)
+    s.stores_pending = Wire(clog2nz(store_credits + 1))
+    s.store_ack = Wire(1)
+    size = s.interface.Size.nbits - 1
+
+    @s.combinational
+    def receive():
+      s.recv_load_tag.v = concat(s.mb_recv_msg.test[0], s.mb_recv_msg.opaque)
+      s.recv_load_data.v = s.mb_recv_msg.data
+      s.store_ack.v = (s.mb_recv_rdy and
+                       s.mb_recv_msg.type_ == MemMsgType.WRITE and
+                       s.stores_pending != 0)
+      s.recv_load_rdy.v = s.mb_recv_rdy and s.mb_recv_msg.type_ == MemMsgType.READ
+      s.mb_recv_call.v = s.store_ack or (s.recv_load_rdy and s.recv_load_call)
+      s.store_acks_outstanding_ret.v = s.stores_pending != 0 and not (
+          s.stores_pending == 1 and s.store_ack)
+
+    @s.combinational
+    def send_ready():
+      s.send_store_rdy.v = s.mb_send_rdy and (
+          s.stores_pending < store_credits or (s.core_turnover and s.store_ack))
+      s.send_load_rdy.v = s.mb_send_rdy and not s.send_store_call
+
+    @s.combinational
+    def send():
+      s.mb_send_msg.v = 0
+      s.mb_send_call.v = s.send_store_call or s.send_load_call
+      if s.send_store_call:
+        s.mb_send_msg.type_.v = MemMsgType.WRITE
+        s.mb_send_msg.addr.v = s.send_store_addr
+        s.mb_send_msg.len_.v = s.send_store_size[0:size]
+        s.mb_send_msg.data.v = s.send_store_data
+      elif s.send_load_call:
+        s.mb_send_msg.type_.v = MemMsgType.READ
+        s.mb_send_msg.addr.v = s.send_load_addr
+        s.mb_send_msg.len_.v = s.send_load_size[0:size]
+        s.mb_send_msg.opaque.v = s.send_load_tag[0]
+        # Preserve the board bus packing for the second load-tag bit.
+        s.mb_send_msg.data[0].v = s.send_load_tag[1]
+
+    @s.tick_rtl
+    def count_stores():
+      if s.reset:
+        s.stores_pending.n = 0
+      elif s.send_store_call and not s.store_ack:
+        s.stores_pending.n = s.stores_pending + 1
+      elif s.store_ack and not s.send_store_call:
+        s.stores_pending.n = s.stores_pending - 1

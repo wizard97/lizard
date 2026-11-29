@@ -65,56 +65,60 @@ def MemRequestInterface():
   return StageInterface(DispatchMsg(), DispatchMsg())
 
 
+def mem_request_methods():
+  return (
+      MethodSpec(
+          'store_pending',
+          args={
+              'live_mask': Bits(STORE_QUEUE_SIZE),
+              'addr': XLEN,
+              'size': MEM_SIZE_NBITS,
+          },
+          rets={
+              'pending': Bits(1),
+          },
+          call=False,
+          rdy=False,
+      ),
+      MethodSpec(
+          'send_load',
+          args={
+              'addr': XLEN,
+              'size': MEM_SIZE_NBITS,
+          },
+          rets=None,
+          call=True,
+          rdy=True,
+      ),
+      MethodSpec(
+          'enter_store_address',
+          args={
+              'id_': STORE_IDX_NBITS,
+              'addr': XLEN,
+              'size': MEM_SIZE_NBITS,
+          },
+          rets=None,
+          call=True,
+          rdy=False,
+      ),
+      MethodSpec(
+          'valid_store_mask',
+          args=None,
+          rets={
+              'mask': STORE_QUEUE_SIZE,
+          },
+          call=False,
+          rdy=False,
+      ),
+  )
+
+
 class MemRequestStage(Model):
 
-  def __init__(s, interface):
+  def __init__(s, interface, precomputed=False):
     UseInterface(s, interface)
 
-    s.require(
-        MethodSpec(
-            'store_pending',
-            args={
-                'live_mask': Bits(STORE_QUEUE_SIZE),
-                'addr': XLEN,
-                'size': MEM_SIZE_NBITS,
-            },
-            rets={
-                'pending': Bits(1),
-            },
-            call=False,
-            rdy=False,
-        ),
-        MethodSpec(
-            'send_load',
-            args={
-                'addr': XLEN,
-                'size': MEM_SIZE_NBITS,
-            },
-            rets=None,
-            call=True,
-            rdy=True,
-        ),
-        MethodSpec(
-            'enter_store_address',
-            args={
-                'id_': STORE_IDX_NBITS,
-                'addr': XLEN,
-                'size': MEM_SIZE_NBITS,
-            },
-            rets=None,
-            call=True,
-            rdy=False,
-        ),
-        MethodSpec(
-            'valid_store_mask',
-            args=None,
-            rets={
-                'mask': STORE_QUEUE_SIZE,
-            },
-            call=False,
-            rdy=False,
-        ),
-    )
+    s.require(*mem_request_methods())
 
     # Address generation
     s.imm = Wire(DECODED_IMM_LEN)
@@ -138,7 +142,6 @@ class MemRequestStage(Model):
 
     @s.combinational
     def compute_addr():
-      s.addr.v = s.process_in_.rs1 + s.sext_imm
       # The width encoding is:
       # 00: Byte (1)
       # 01: Half word (2)
@@ -146,6 +149,15 @@ class MemRequestStage(Model):
       # 11: Double word (8)
       # so 1 << width will compute that
       s.len.v = s.constant_1 << s.width
+
+    if precomputed:
+      s.precomputed_addr = InPort(XLEN)
+      s.connect(s.addr, s.precomputed_addr)
+    else:
+
+      @s.combinational
+      def add_displacement():
+        s.addr.v = s.process_in_.rs1 + s.sext_imm
 
     s.can_send = Wire(1)
     s.connect(s.store_pending_addr, s.addr)
@@ -432,3 +444,185 @@ def Mem(interface):
   return PipelineWrapper(interface, 2, MemInputPipelineAdapter,
                          internal_pipeline, MemOutputPipelineAdapter,
                          MemDropController)
+
+
+class TaggedMem(Model):
+
+  def __init__(s, interface, slots, address_pipe=False):
+    UseInterface(s, interface)
+    s.require(*mem_request_methods())
+    s.require(
+        MethodSpec('in_peek', args=None, rets={'msg': DispatchMsg()},
+                   call=False, rdy=True),
+        MethodSpec('in_take', args=None, rets=None, call=True, rdy=False),
+        MethodSpec('recv_load', args=None, rets={'data': XLEN},
+                   call=True, rdy=True))
+    slot_bits = clog2(max(2, slots))
+    s.send_tag = OutPort(2)
+    s.live_loads = OutPort(3)
+    s.recv_tag = InPort(2)
+    s.core_turnover = InPort(1)
+    s.request = MemRequestStage(MemRequestInterface(), address_pipe)
+    s.format = MemResponseStage(MemResponseInterface())
+    s.issue_msg = Wire(DispatchMsg())
+    s.issue_rdy = Wire(1)
+    s.issue_take = Wire(1)
+    s.connect(s.request.process_in_, s.issue_msg)
+    s.connect(s.format.recv_load_data, s.recv_load_data)
+    s.connect(s.format.recv_load_rdy, 1)
+    s.connect(s.format.process_call, 0)
+    for method in ('send_load', 'store_pending', 'enter_store_address',
+                   'valid_store_mask'):
+      s.connect_m(getattr(s.request, method), getattr(s, method))
+
+    s.pending = [Wire(1) for _ in range(slots)]
+    s.dead = [Wire(1) for _ in range(slots)]
+    s.load_msg = [Wire(DispatchMsg()) for _ in range(slots)]
+    s.load_mask = [Wire(MAX_SPEC_DEPTH) for _ in range(slots)]
+    s.result = Wire(ExecuteMsg())
+    s.result_mask = Wire(MAX_SPEC_DEPTH)
+    s.result_valid = Wire(1)
+    s.result_space = Wire(1)
+    s.incoming_load = Wire(1)
+    s.incoming_killed = Wire(1)
+    s.receiver_live = Wire(1)
+    s.load_result = Wire(1)
+    s.tag_found = Wire(1)
+    s.selected_tag = Wire(slot_bits)
+    s.return_tag = Wire(slot_bits)
+    s.format_mask = Wire(MAX_SPEC_DEPTH)
+    s.recv_mask = Wire(MAX_SPEC_DEPTH)
+    s.recv_msg = Wire(DispatchMsg())
+    s.kill_mask = Wire(MAX_SPEC_DEPTH)
+    s.clear_mask = Wire(MAX_SPEC_DEPTH)
+    s.kill_all = Wire(1)
+    s.connect(s.kill_mask, s.kill_notify_msg.kill_mask)
+    s.connect(s.clear_mask, s.kill_notify_msg.clear_mask)
+    s.connect(s.kill_all, s.kill_notify_msg.force)
+
+    @s.combinational
+    def result_and_return():
+      s.peek_msg.v = s.result
+      s.peek_msg.hdr_branch_mask.v = s.result_mask & ~s.clear_mask
+      s.peek_rdy.v = (s.result_valid and not s.kill_all and
+                     (s.result_mask & s.kill_mask) == 0)
+      s.result_space.v = not s.peek_rdy or s.take_call
+      s.return_tag.v = s.recv_tag[0:slot_bits]
+      s.recv_msg.v = s.load_msg[s.return_tag]
+      s.recv_mask.v = s.load_mask[s.return_tag]
+      s.receiver_live.v = (s.pending[s.return_tag] and
+                           not s.dead[s.return_tag] and not s.kill_all and
+                           (s.recv_mask & s.kill_mask) == 0)
+      s.recv_load_call.v = s.recv_load_rdy and (
+          not s.receiver_live or s.result_space)
+      s.load_result.v = s.recv_load_call and s.receiver_live
+
+    @s.combinational
+    def find_slot():
+      s.live_loads.v = 0
+      s.tag_found.v = s.core_turnover and s.recv_load_call
+      s.selected_tag.v = s.return_tag
+      for i in range(slots - 1, -1, -1):
+        if not s.pending[i]:
+          s.tag_found.v = 1
+          s.selected_tag.v = i
+        else:
+          s.live_loads.v = s.live_loads + 1
+      s.send_tag.v = zext(s.selected_tag, 2)
+
+    @s.combinational
+    def issue():
+      s.incoming_load.v = s.issue_msg.mem_msg_func == MemFunc.MEM_FUNC_LOAD
+      s.incoming_killed.v = s.kill_all or (
+          (s.issue_msg.hdr_branch_mask & s.kill_mask) != 0)
+      s.request.process_call.v = (
+          s.issue_rdy and not s.incoming_killed and
+          ((s.incoming_load and s.tag_found) or
+           (not s.incoming_load and s.result_space and not s.load_result)))
+      s.issue_take.v = (s.issue_rdy and
+                          (s.incoming_killed or (s.request.process_call and
+                                                s.request.process_accepted)))
+      if s.load_result:
+        s.format.process_in_.v = s.recv_msg
+        s.format_mask.v = s.recv_mask
+      else:
+        s.format.process_in_.v = s.request.process_out
+        s.format_mask.v = s.issue_msg.hdr_branch_mask
+
+    @s.tick_rtl
+    def buffer():
+      if s.reset:
+        for i in range(slots):
+          s.pending[i].n = 0
+          s.dead[i].n = 0
+        s.result_valid.n = 0
+        s.result_mask.n = 0
+      else:
+        for i in range(slots):
+          if s.send_load_call and s.selected_tag == i:
+            s.pending[i].n = 1
+            s.dead[i].n = 0
+            s.load_mask[i].n = s.issue_msg.hdr_branch_mask & ~s.clear_mask
+            s.load_msg[i].n = s.request.process_out
+          elif s.pending[i]:
+            if s.recv_load_call and s.return_tag == i:
+              s.pending[i].n = 0
+            s.dead[i].n = (s.dead[i] or s.kill_all or
+                           (s.load_mask[i] & s.kill_mask) != 0)
+            s.load_mask[i].n = s.load_mask[i] & ~s.clear_mask
+        if s.load_result or s.enter_store_address_call:
+          s.result.n = s.format.process_out
+          s.result_mask.n = s.format_mask & ~s.clear_mask
+          s.result_valid.n = 1
+        else:
+          s.result_mask.n = s.result_mask & ~s.clear_mask
+          if s.result_space:
+            s.result_valid.n = 0
+
+    if address_pipe:
+      s.address_stage()
+    else:
+      s.connect(s.issue_msg, s.in_peek_msg)
+      s.connect(s.issue_rdy, s.in_peek_rdy)
+      s.connect(s.in_take_call, s.issue_take)
+
+  def address_stage(s):
+    s.address_entry = Wire(DispatchMsg())
+    s.address_valid = Wire(1)
+    s.address_mask = Wire(MAX_SPEC_DEPTH)
+    s.saved_addr = Wire(XLEN)
+    s.displacement = Wire(DECODED_IMM_LEN)
+    s.next_addr = Wire(XLEN)
+    s.address_space = Wire(1)
+    s.address_killed = Wire(1)
+    s.connect_wire(s.issue_rdy, s.address_valid)
+    s.connect(s.request.precomputed_addr, s.saved_addr)
+    s.connect(s.displacement, s.in_peek_msg.imm)
+
+    @s.combinational
+    def address_input():
+      s.issue_msg.v = s.address_entry
+      s.issue_msg.hdr_branch_mask.v = s.address_mask
+      s.next_addr.v = s.in_peek_msg.rs1 + sext(s.displacement, XLEN)
+      s.address_killed.v = s.kill_all or (
+          (s.in_peek_msg.hdr_branch_mask & s.kill_mask) != 0)
+      s.address_space.v = not s.address_valid or s.issue_take
+      s.in_take_call.v = s.in_peek_rdy and (s.address_killed or s.address_space)
+
+    @s.tick_rtl
+    def register_address():
+      if s.reset:
+        s.address_valid.n = 0
+        s.address_mask.n = 0
+      elif s.address_space and s.in_peek_rdy and not s.address_killed:
+        s.address_valid.n = 1
+        s.address_entry.n = s.in_peek_msg
+        s.address_mask.n = s.in_peek_msg.hdr_branch_mask & ~s.clear_mask
+        s.saved_addr.n = s.next_addr
+      else:
+        s.address_mask.n = s.address_mask & ~s.clear_mask
+        if s.issue_take:
+          s.address_valid.n = 0
+
+  def line_trace(s):
+    return s.in_peek_msg.hdr_seq.hex()[2:]

@@ -16,7 +16,7 @@ from lizard.core.rtl.backend.pipe_selector import PipeSelector
 from lizard.core.rtl.backend.alu import ALU
 from lizard.core.rtl.backend.branch import Branch, BranchInterface
 from lizard.core.rtl.backend.csr import CSR, CSRInterface
-from lizard.core.rtl.backend.mem_pipe import MemInterface, Mem, MemDataInterface, MemData
+from lizard.core.rtl.backend.mem_pipe import MemInterface, Mem, MemDataInterface, MemData, TaggedMem
 from lizard.core.rtl.backend.m_pipe import MPipe
 from lizard.core.rtl.pipeline_arbiter import PipelineArbiter, PipelineArbiterInterface
 from lizard.core.rtl.backend.writeback import Writeback, WritebackInterface
@@ -110,14 +110,19 @@ class Proc(Model):
         XLEN, AREG_COUNT, PREG_COUNT, MAX_SPEC_DEPTH, STORE_QUEUE_SIZE,
         DFLOW_NUM_SRC_PORTS, DFLOW_NUM_DST_PORTS, DFLOW_NUM_IS_READY_PORTS,
         DFLOW_NUM_FORWARD_PORTS)
-    s.dflow = DataFlowManager(s.dflow_interface)
+    s.dflow = DataFlowManager(s.dflow_interface, NATIVE_CORE)
 
     # Control flow
     s.cflow_interface = ControlFlowManagerInterface(XLEN, INST_IDX_NBITS,
                                                     SPEC_IDX_NBITS,
                                                     SPEC_MASK_NBITS,
                                                     STORE_IDX_NBITS)
-    s.cflow = ControlFlowManager(s.cflow_interface, RESET_VECTOR)
+    if NATIVE_CORE:
+      s.cflow = ControlFlowManager(s.cflow_interface, RESET_VECTOR, True)
+      s.connect(s.dflow.active_branches, s.cflow.active_branches)
+      s.connect(s.dflow.ended_branches, s.cflow.ended_branches)
+    else:
+      s.cflow = ControlFlowManager(s.cflow_interface, RESET_VECTOR)
     s.connect_m(s.cflow.dflow_get_store_id, s.dflow.get_store_id[0])
     s.connect_m(s.cflow.dflow_snapshot, s.dflow.snapshot)
     s.connect_m(s.cflow.dflow_restore, s.dflow.restore)
@@ -127,7 +132,16 @@ class Proc(Model):
     # Memory flow
     s.mflow_interface = MemoryFlowManagerInterface(XLEN, MEM_MAX_SIZE,
                                                    STORE_QUEUE_SIZE)
-    s.mflow = MemoryFlowManager(s.mflow_interface, MemMsg)
+    s.mflow = MemoryFlowManager(s.mflow_interface, MemMsg,
+                                STORE_CREDITS if NATIVE_CORE else 0)
+    if NATIVE_CORE:
+      s.core_turnover = InPort(1)
+      s.live_loads = OutPort(3)
+      s.data_fence_done = InPort(1)
+      s.data_fence_request = OutPort(1)
+      s.instruction_invalidate = OutPort(1)
+      s.retired = OutPort(1)
+      s.connect(s.mflow.core_turnover, s.core_turnover)
     s.connect_m(s.mb_recv_1, s.mflow.mb_recv)
     s.connect_m(s.mb_send_1, s.mflow.mb_send)
 
@@ -280,7 +294,14 @@ class Proc(Model):
 
     ### Loads and AGU
     s.mem_interface = MemInterface()
-    s.mem = Mem(s.mem_interface)
+    if NATIVE_CORE:
+      s.mem = TaggedMem(s.mem_interface, LOAD_SLOTS, ADDRESS_PIPE)
+      s.connect(s.mflow.send_load_tag, s.mem.send_tag)
+      s.connect(s.mem.recv_tag, s.mflow.recv_load_tag)
+      s.connect(s.mem.core_turnover, s.core_turnover)
+      s.connect(s.live_loads, s.mem.live_loads)
+    else:
+      s.mem = Mem(s.mem_interface)
     s.connect_m(s.mem.in_peek, s.io_dispatch.peek)
     s.connect_m(s.mem.in_take, s.io_dispatch.take)
     s.connect_m(s.mem.kill_notify, s.kill_notifier.kill_notify)
@@ -330,6 +351,11 @@ class Proc(Model):
     s.connect_m(s.commit.read_csr, s.csr.read)
     s.connect_m(s.commit.write_csr, s.csr.write)
     s.connect_m(s.commit.btb_clear, s.btb.clear)
+    if NATIVE_CORE:
+      s.connect(s.commit.fence_done, s.data_fence_done)
+      s.connect(s.data_fence_request, s.commit.fence_request)
+      s.connect(s.instruction_invalidate, s.commit.btb_clear_call)
+      s.connect(s.retired, s.commit.retired)
 
   def line_trace(s):
     return line_block.join([

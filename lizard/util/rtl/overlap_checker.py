@@ -74,3 +74,26 @@ class OverlapChecker(Model):
                                  (s.check_base_a < s.end_b)) or
                                 ((s.check_base_b >= s.check_base_a) and
                                  (s.check_base_b < s.end_a)))
+
+
+class AlignedOverlapChecker(Model):
+
+  def __init__(s, interface):
+    UseInterface(s, interface)
+    width = s.interface.Base.nbits
+    assert s.interface.Size.nbits <= 4
+    s.start_a = Wire(5)
+    s.start_b = Wire(5)
+    s.end_a = Wire(5)
+    s.end_b = Wire(5)
+
+    @s.combinational
+    def compare():
+      s.start_a.v = concat(Bits(1, 0), s.check_base_a[0:4])
+      s.start_b.v = concat(Bits(1, 0), s.check_base_b[0:4])
+      s.end_a.v = s.start_a + zext(s.check_size_a, 5)
+      s.end_b.v = s.start_b + zext(s.check_size_b, 5)
+      # A straddling access must wait even if its starting block differs.
+      s.check_disjoint.v = (s.end_a <= 16 and s.end_b <= 16 and (
+          s.check_base_a[4:width] != s.check_base_b[4:width] or
+          s.end_a <= s.start_b or s.end_b <= s.start_a))

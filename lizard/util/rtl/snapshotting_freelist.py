@@ -131,3 +131,53 @@ class SnapshottingFreeList(Model):
 
   def line_trace(s):
     return s.free_list.line_trace()
+
+
+class StoreCheckpointFreeList(Model):
+
+  def __init__(s, slots, checkpoints):
+    UseInterface(s, SnapshottingFreeListInterface(slots, 1, 1, checkpoints))
+    s.active_branches = InPort(checkpoints)
+    s.ended_branches = InPort(checkpoints)
+    s.owner = [Wire(checkpoints) for _ in range(slots)]
+    s.current_owner = [Wire(checkpoints) for _ in range(slots)]
+    s.clear = Wire(checkpoints)
+    s.allocated = Wire(slots)
+    s.free_state = Wire(slots)
+    s.release_mask = Wire(slots)
+    s.free_list = FreeList(slots, 1, 1, free_alloc_bypass=False,
+                           release_alloc_bypass=False)
+    s.connect_m(s.alloc, s.free_list.alloc)
+    s.connect_m(s.free, s.free_list.free)
+    s.connect_m(s.set, s.free_list.set)
+    s.connect_m(s.get_state, s.free_list.get_state)
+    s.connect(s.free_state, s.free_list.get_state_state)
+    s.connect(s.free_list.release_mask, s.release_mask)
+
+    @s.combinational
+    def update():
+      s.allocated.v = s.alloc_mask[0] if s.alloc_call[0] else 0
+      s.clear.v = s.ended_branches
+      if s.reset_alloc_tracking_call:
+        s.clear[s.reset_alloc_tracking_target_id].v = 1
+      s.free_list.release_call.v = s.revert_allocs_call and not (
+          s.reset_alloc_tracking_call and
+          s.reset_alloc_tracking_target_id == s.revert_allocs_source_id)
+
+    for i in range(slots):
+
+      @s.combinational
+      def release(i=i):
+        s.current_owner[i].v = s.active_branches if s.allocated[i] else s.owner[i]
+        s.release_mask[i].v = (s.allocated[i] or not s.free_state[i]) and (
+            s.current_owner[i][s.revert_allocs_source_id])
+
+      @s.tick_rtl
+      def record(i=i):
+        if s.reset or s.set_call or (s.free_call[0] and s.free_index[0] == i):
+          s.owner[i].n = 0
+        else:
+          s.owner[i].n = s.current_owner[i] & ~s.clear
+
+  def line_trace(s):
+    return s.free_list.line_trace()

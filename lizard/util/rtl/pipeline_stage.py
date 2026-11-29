@@ -281,7 +281,7 @@ def gen_valid_value_manager(drop_controller_class, tracking=False):
 
 class PipelineStage(Model):
 
-  def __init__(s, interface, In, Intermediate=None):
+  def __init__(s, interface, In, Intermediate=None, drop_input=False):
     UseInterface(s, interface)
     # Assume intermediate type is same as output unless specified
     Intermediate = Intermediate or s.interface.MsgType
@@ -319,8 +319,18 @@ class PipelineStage(Model):
     else:
       s.connect(s.input_available, 1)
     if interface.MsgType is not None:
-      s.connect(s.vvm.add_msg, s.process_out)
-      s.connect(s.vvm.add_call, s.taking)
+      if drop_input:
+        # Dispatch can consume a squashed issue slot without filling its output.
+        @s.combinational
+        def capture():
+          s.vvm.add_call.v = s.taking and not s.kill_notify_msg.force and (
+              (s.in_peek_msg.hdr_branch_mask & s.kill_notify_msg.kill_mask) == 0)
+          s.vvm.add_msg.v = s.process_out
+          s.vvm.add_msg.hdr_branch_mask.v = (
+              s.process_out.hdr_branch_mask & ~s.kill_notify_msg.clear_mask)
+      else:
+        s.connect(s.vvm.add_msg, s.process_out)
+        s.connect(s.vvm.add_call, s.taking)
       if s.interface.KillArgType is not None:
         s.connect_m(s.vvm.kill_notify, s.kill_notify)
       s.connect_m(s.vvm.check, s.check)
@@ -336,7 +346,7 @@ class PipelineStage(Model):
       s.advance.v = s.output_clear and s.input_available
 
 
-def gen_stage(stage_class, drop_controller_class=None):
+def gen_stage(stage_class, drop_controller_class=None, drop_input=False):
   name = ''.join([
       '{}L{}'.format(len(class_.__name__), class_.__name__) for class_ in [
           stage_class, drop_controller_class
@@ -366,7 +376,8 @@ def gen_stage(stage_class, drop_controller_class=None):
         KillArgType = None
       UseInterface(s, PipelineStageInterface(s.stage.interface.Out,
                                              KillArgType))
-      s.pipeline_stage = PipelineStage(s.interface, s.stage.interface.In)
+      s.pipeline_stage = PipelineStage(s.interface, s.stage.interface.In,
+                                       drop_input=drop_input)
 
       if actual_dc is not None:
         s.drop_controller = actual_dc()
