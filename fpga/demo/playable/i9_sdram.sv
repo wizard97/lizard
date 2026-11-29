@@ -1,4 +1,5 @@
-// M12L64322A, 25–30 MHz, sequential burst of two 32-bit words, CAS latency 2.
+// M12L64322A at 25–30 MHz, CAS latency 2. Four 32-bit beats per read
+// fill a 16-byte cache line. Writes use two consecutive single-word commands.
 // The board ties DQM low. Partial writes merge the bytes of a preceding read.
 module i9_sdram #(
     parameter integer STARTUP_CYCLES = 5250,
@@ -11,7 +12,7 @@ module i9_sdram #(
     input wire [63:0] wdata,
     output wire ready,
     output wire done,
-    output reg [63:0] rdata,
+    output reg [127:0] rdata,
     output reg [2:0] command,
     output reg [1:0] bank,
     output reg [10:0] address,
@@ -22,9 +23,9 @@ module i9_sdram #(
     localparam [2:0] NOP=3'b111, ACT=3'b011, PRE=3'b010, REF=3'b001,
                      MRS=3'b000, RD=3'b101, WR=3'b100;
     localparam [4:0] INIT=0, INIT_PRE=1, INIT_REF1=2, INIT_REF2=3, INIT_MODE=4,
-        IDLE=5, PRE_BANK=6, ACT_ROW=7, START_ACCESS=8, READ_CMD=9,
+        IDLE=5, PRE_BANK=6, ACT_ROW=7, READ_2=8, READ_CMD=9,
         CAS_WAIT=10, READ_LOW=11, READ_HIGH=12, MERGE=13, WRITE_CMD=14,
-        WRITE_HIGH=15, COMPLETE=16, REF_PRE=17, REF_CMD=18, WAIT=19;
+        WRITE_HIGH=15, COMPLETE=16, REF_PRE=17, REF_CMD=18, WAIT=19, READ_3=20;
     reg [4:0] state, after_wait;
     reg [12:0] wait_count;
     reg [8:0] refresh_age;
@@ -51,10 +52,13 @@ module i9_sdram #(
             INIT_PRE, REF_PRE: begin command = PRE; address[10] = 1; end
             PRE_BANK: command = PRE;
             INIT_REF1, INIT_REF2, REF_CMD: command = REF;
-            INIT_MODE: begin command = MRS; bank = 0; address = 11'h021; end
+            INIT_MODE: begin command = MRS; bank = 0; address = 11'h222; end
             ACT_ROW: begin command = ACT; address = req_row; end
-            READ_CMD: begin command = RD; address[7:0] = req_col; end
-            WRITE_CMD: begin command = WR; address[7:0] = req_col; end
+            READ_CMD: begin command = RD; address[7:0] = {req_col[7:2], 2'b0}; end
+            WRITE_CMD, WRITE_HIGH: begin
+                command = WR;
+                address[7:0] = {req_col[7:1], state == WRITE_HIGH};
+            end
             default: ;
         endcase
     end
@@ -94,36 +98,36 @@ module i9_sdram #(
                     if (!row_open[addr[11:10]])
                         state <= ACT_ROW;
                     else if (open_rows[addr[11:10]] == addr[22:12])
-                        state <= START_ACCESS;
+                        state <= write && (&mask) ? WRITE_CMD : READ_CMD;
                     else
                         state <= PRE_BANK;
                 end
-                PRE_BANK: begin
-                    state <= WAIT; wait_count <= 0; after_wait <= ACT_ROW;
-                end
+                // At 30 MHz one period exceeds tRP and tRCD.
+                PRE_BANK: state <= ACT_ROW;
                 ACT_ROW: begin
                     row_open[req_bank] <= 1;
                     open_rows[req_bank] <= req_row;
-                    state <= START_ACCESS;
+                    state <= req_write && (&req_mask) ? WRITE_CMD : READ_CMD;
                 end
-                START_ACCESS: state <= req_write && (&req_mask) ? WRITE_CMD : READ_CMD;
                 READ_CMD: state <= CAS_WAIT;
                 CAS_WAIT: state <= READ_LOW;
                 READ_LOW: begin rdata[31:0] <= dq_in; state <= READ_HIGH; end
-                READ_HIGH: begin
-                    rdata[63:32] <= dq_in;
+                READ_HIGH: begin rdata[63:32] <= dq_in; state <= READ_2; end
+                READ_2: begin rdata[95:64] <= dq_in; state <= READ_3; end
+                READ_3: begin
+                    rdata[127:96] <= dq_in;
                     state <= req_write ? MERGE : COMPLETE;
                 end
                 MERGE: begin
                     for (integer lane = 0; lane < 8; lane = lane + 1)
                         if (!req_mask[lane])
-                            req_data[lane*8 +: 8] <= rdata[lane*8 +: 8];
+                            req_data[lane*8 +: 8] <= req_col[1] ?
+                                rdata[64 + lane*8 +: 8] : rdata[lane*8 +: 8];
                     state <= WRITE_CMD;
                 end
                 WRITE_CMD: state <= WRITE_HIGH;
-                WRITE_HIGH: begin
-                    state <= WAIT; wait_count <= 0; after_wait <= COMPLETE;
-                end
+                // COMPLETE and IDLE leave at least two clocks before precharge.
+                WRITE_HIGH: state <= COMPLETE;
                 COMPLETE: state <= IDLE;
                 REF_PRE: begin
                     row_open <= 0;

@@ -327,18 +327,29 @@ int main(void)
         }
         while (I9_PRESENT)
             ;
+#if defined(I9_FRAME_DMA)
+        const unsigned char *framebuffer = __builtin_assume_aligned(screens[0], 16);
+#else
         const unsigned char *framebuffer = __builtin_assume_aligned(screens[0], 8);
         for (unsigned word = 0; word < FRAME_BYTES / 8; ++word) {
             uint64_t pixels;
             __builtin_memcpy(&pixels, framebuffer + 8 * word, sizeof(pixels));
             I9_PIXELS[word] = pixels;
         }
+#endif
         for (unsigned index = 0; index < 256; ++index) {
             const unsigned char *color = &screen_palette[3 * index];
             I9_PALETTE[index] = ((uint32_t)color[0] << 16) |
                                 ((uint32_t)color[1] << 8) | color[2];
         }
+#if defined(I9_FRAME_DMA)
+        // Make cached pixels visible to SDRAM before starting the DMA.
+        asm volatile ("fence rw, rw" ::: "memory");
+        I9_DMA_FRAME = (uintptr_t)framebuffer;
+        (void)I9_DMA_DRAIN;
+#else
         I9_PRESENT = 1;
+#endif
         marker(0x21, ((uint64_t)frame++ << 32) |
                      ((uintptr_t)framebuffer & UINT32_MAX));
     }

@@ -34,21 +34,26 @@ module lizard_dcache #(
     localparam [3:0] IDLE = 0, REPLY = 1, FILL_SEND = 2, FILL_RECV = 3,
                      WB_READ = 4, WB_CAPTURE = 5, WB_SEND = 6, WB_RECV = 7,
                      BYPASS_SEND = 8, BYPASS_RECV = 9, SCAN_READ = 10,
-                     SCAN_CHECK = 11, SCAN_DONE = 12, WB_FAILED = 13;
+                     SCAN_CHECK = 11, SCAN_DONE = 12, WB_FAILED = 13, CLEAR = 14;
     localparam [1:0] OK = 0, MISALIGNED = 1;
 
     reg [3:0] state;
-    reg [SETS-1:0] valid, dirty;
-    (* ram_style = "distributed" *) reg [TAG_BITS-1:0] tags [0:SETS-1];
+    // Store valid, dirty, and tag together with a single synchronous read
+    // and a single write port. A sweep clears the metadata after reset.
+    (* ram_style = "block" *) reg [TAG_BITS+1:0] metadata [0:SETS-1];
+    reg [TAG_BITS+1:0] metadata_read;
+    reg forward_metadata;
+    reg [TAG_BITS-1:0] forwarded_tag;
     reg [63:0] contents [0:SETS*2-1];
     reg [63:0] array_word;
-    reg [TAG_BITS-1:0] array_tag;
+    wire [TAG_BITS-1:0] array_tag = forward_metadata ? forwarded_tag : metadata_read[TAG_BITS-1:0];
     reg forward_store;
     reg [63:0] forwarded_word;
 
     reg foreground_valid, retry_lookup, foreground_uncached, misaligned;
     reg [135:0] foreground;
-    reg lookup_valid, lookup_dirty;
+    wire lookup_valid = forward_metadata || metadata_read[TAG_BITS+1];
+    wire lookup_dirty = forward_metadata || metadata_read[TAG_BITS];
     reg [135:0] background;
     reg [TAG_BITS-1:0] victim_tag;
     reg [63:0] victim_word, first_load_word;
@@ -104,6 +109,7 @@ module lizard_dcache #(
     wire [1:0] bus_status = memory_response[68:67];
     wire fill_write = state == FILL_RECV && returned && bus_status == OK;
     wire fill_install = fill_write && beat;
+    wire writeback_done = state == WB_RECV && returned && bus_status == OK && beat;
     wire fill_target = bg_addr[3] == beat;
     wire [63:0] bg_word = fill_target ? memory_response[63:0] : first_load_word;
     wire [63:0] bg_value = (bg_word >> {bg_addr[2:0], 3'b000}) & width_mask(bg_size);
@@ -114,7 +120,7 @@ module lizard_dcache #(
     wire locked = filling || writing_back;
     wire hit = lookup_valid && array_tag == fg_tag;
     wire check_lookup = foreground_valid && !retry_lookup && !foreground_uncached;
-    wire hit_reply = check_lookup && (misaligned || (hit && (!fg_store || !fill_write)));
+    wire hit_reply = check_lookup && (misaligned || (hit && (!fg_store || (!fill_write && !writeback_done))));
     wire take_hit = hit_reply && state != REPLY && response_call;
     wire store_hit = take_hit && !misaligned && fg_store;
     wire launch = state == IDLE && foreground_valid &&
@@ -128,7 +134,7 @@ module lizard_dcache #(
     wire [INDEX_BITS-1:0] tag_index = state == SCAN_READ ? scan_index : fg_read_index[INDEX_BITS:1];
 
     assign request_ready = !reset && (!foreground_valid || take_hit) && !fence_request &&
-                           !flushing && state != WB_READ && !writeback_fault;
+                           !flushing && state != WB_READ && state != CLEAR && !writeback_fault;
     assign response_ready = state == REPLY || hit_reply;
     assign response = state == REPLY ? background_reply :
                       make_reply(foreground, misaligned ? MISALIGNED : OK, fg_value);
@@ -159,8 +165,12 @@ module lizard_dcache #(
     always @(posedge clk) begin
         if (state == WB_READ || read_fg)
             array_word <= contents[data_read_index];
-        if (read_fg || state == SCAN_READ)
-            array_tag <= tags[tag_index];
+        if (read_fg || state == SCAN_READ) begin
+            metadata_read <= metadata[tag_index];
+            forward_metadata <= store_hit && fg_index == tag_index;
+            if (store_hit && fg_index == tag_index)
+                forwarded_tag <= fg_tag;
+        end
         // Avoid the block RAM's mixed-port read-during-write behavior.
         // A following hit to the same word sees the just-merged store.
         if (read_fg) begin
@@ -171,17 +181,23 @@ module lizard_dcache #(
         if (store_hit || fill_write)
             contents[store_hit ? {fg_index, fg_addr[3]} : {bg_index, beat}] <=
                 store_hit || (bg_store && fill_target) ? store_word : memory_response[63:0];
-        if (fill_install)
-            tags[bg_index] <= bg_tag;
+        if (state == CLEAR)
+            metadata[scan_index] <= 0;
+        else if (store_hit)
+            metadata[fg_index] <= {2'b11, fg_tag};
+        else if (fill_install)
+            metadata[bg_index] <= {1'b1, bg_store, bg_tag};
+        else if (writeback_done)
+            metadata[active_index] <= flushing ? {2'b10, victim_tag} : 0;
+        else if (launch && !foreground_uncached && !(lookup_valid && lookup_dirty))
+            metadata[fg_index] <= 0;
     end
 
     always @(posedge clk) begin
         if (reset) begin
             foreground_valid <= 0;
             retry_lookup <= 0;
-            state <= IDLE;
-            valid <= 0;
-            dirty <= 0;
+            state <= CLEAR;
             beat <= 0;
             flushing <= 0;
             scan_index <= 0;
@@ -206,15 +222,12 @@ module lizard_dcache #(
             end else if (state == WB_READ && foreground_valid) begin
                 retry_lookup <= 1;
             end
-            if (read_fg) begin
-                lookup_valid <= valid[fg_read_index[INDEX_BITS:1]];
-                lookup_dirty <= dirty[fg_read_index[INDEX_BITS:1]] ||
-                                (store_hit && fg_index == fg_read_index[INDEX_BITS:1]);
-            end
-            if (store_hit)
-                dirty[fg_index] <= 1;
-
             case (state)
+                CLEAR: begin
+                    scan_index <= scan_index + 1'b1;
+                    if (&scan_index)
+                        state <= IDLE;
+                end
                 IDLE: if (launch) begin
                     background <= foreground;
                     if (foreground_uncached) begin
@@ -222,8 +235,6 @@ module lizard_dcache #(
                     end else begin
                         beat <= 0;
                         victim_tag <= array_tag;
-                        if (!(lookup_valid && lookup_dirty))
-                            valid[fg_index] <= 0;
                         state <= lookup_valid && lookup_dirty ? WB_READ : FILL_SEND;
                     end
                 end else if (fence_request && !foreground_valid) begin
@@ -237,10 +248,6 @@ module lizard_dcache #(
                     if (fill_target)
                         first_load_word <= memory_response[63:0];
                     if (beat || bus_status != OK) begin
-                        if (fill_install) begin
-                            valid[bg_index] <= 1;
-                            dirty[bg_index] <= bg_store;
-                        end
                         background_reply <= make_reply(background, bus_status, bg_value);
                         state <= REPLY;
                     end else begin
@@ -264,12 +271,10 @@ module lizard_dcache #(
                         state <= WB_READ;
                     end else begin
                         beat <= 0;
-                        dirty[active_index] <= 0;
                         if (flushing) begin
                             scan_index <= scan_index + 1'b1;
                             state <= (&scan_index) ? SCAN_DONE : SCAN_READ;
                         end else begin
-                            valid[bg_index] <= 0;
                             state <= FILL_SEND;
                         end
                     end
@@ -283,16 +288,14 @@ module lizard_dcache #(
                 end
                 REPLY: if (response_call)
                     state <= IDLE;
-                SCAN_READ: if (valid[scan_index] && dirty[scan_index]) begin
-                    state <= SCAN_CHECK;
-                end else begin
-                    scan_index <= scan_index + 1'b1;
-                    state <= (&scan_index) ? SCAN_DONE : SCAN_READ;
-                end
-                SCAN_CHECK: begin
+                SCAN_READ: state <= SCAN_CHECK;
+                SCAN_CHECK: if (lookup_valid && lookup_dirty) begin
                     victim_tag <= array_tag;
                     beat <= 0;
                     state <= WB_READ;
+                end else begin
+                    scan_index <= scan_index + 1'b1;
+                    state <= (&scan_index) ? SCAN_DONE : SCAN_READ;
                 end
                 SCAN_DONE: if (!fence_request) begin
                     flushing <= 0;
@@ -306,7 +309,8 @@ module lizard_dcache #(
 
 `ifdef VERILATOR
     wire [INDEX_BITS-1:0] inspect_index = inspect_address[INDEX_BITS+3:4];
-    assign inspect_byte = {valid[inspect_index] && tags[inspect_index] ==
+    assign inspect_byte = {metadata[inspect_index][TAG_BITS+1] &&
+                           metadata[inspect_index][TAG_BITS-1:0] ==
                            inspect_address[ADDRESS_BITS-1:INDEX_BITS+4],
                            contents[inspect_address[INDEX_BITS+3:3]][int'(inspect_address[2:0])*8 +: 8]};
 `endif

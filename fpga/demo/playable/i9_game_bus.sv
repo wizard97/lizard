@@ -18,7 +18,7 @@ module i9_game_bus #(
     output wire [7:0] ram_mask,
     output wire [63:0] ram_wdata,
     input wire ram_ready, ram_done,
-    input wire [63:0] ram_rdata,
+    input wire [127:0] ram_rdata,
     output wire flash_valid,
     output wire [22:3] flash_addr,
     input wire flash_ready, flash_done,
@@ -32,12 +32,13 @@ module i9_game_bus #(
     output wire [63:0] video_wdata
 );
     localparam [3:0] BOOT_FLASH=0, BOOT_READ=1, BOOT_RAM=2, BOOT_WRITE=3,
-        IDLE=4, DECODE=5, RAM_SEND=6, RAM_WAIT=7, FLASH_SEND=8,
-        FLASH_WAIT=9, READ_REPLY=10, REPLY=11;
+        IDLE=4, DECODE=5, RAM_WAIT=7, FLASH_SEND=8,
+        FLASH_WAIT=9, READ_REPLY=10, REPLY=11, DMA_READ=6,
+        DMA_WAIT=12, DMA_LOW=13, DMA_HIGH=14, DMA_PRESENT=15;
 
     reg [3:0] state;
     reg [22:3] boot_addr;
-    reg [63:0] write_word;
+    reg [63:0] boot_word;
     reg [63:0] request_word;
     reg [63:0] addr;
     reg [2:0] length;
@@ -48,11 +49,27 @@ module i9_game_bus #(
     reg flash_cached;
     reg [22:3] cached_addr;
     reg [63:0] cached_word;
+    reg [22:4] dma_source;
+    reg [12:1] dma_line;
+
+    // Write-through second-level cache. One SDRAM read fills both beats of
+    // an L1 cache line. Hash the physical page bits into the set index to
+    // reduce aliases between code, the stack and the heap.
+    localparam integer L2_SETS = 1024;
+    reg [9:0] l2_tags [0:L2_SETS-1];
+    reg [63:0] l2_low [0:L2_SETS-1], l2_high [0:L2_SETS-1];
+    reg [9:0] l2_index, clear_index;
+    reg clearing;
+    reg [9:0] lookup_tag;
+    reg [63:0] lookup_low, lookup_high;
+    wire l2_hit = lookup_tag == {1'b1, addr[22:14]};
 
     assign booted = state >= IDLE;
     // The core's call outputs depend on ready. Grants never depend on call.
-    assign request_ready[0] = state == IDLE && !prefer_data;
-    assign request_ready[1] = state == IDLE && prefer_data;
+    wire taking_reply = state == REPLY && response_call[data_port];
+    wire can_accept = state == IDLE || taking_reply;
+    assign request_ready[0] = can_accept && !prefer_data;
+    assign request_ready[1] = can_accept && prefer_data;
     assign response_ready = state != REPLY ? 2'b00 : data_port ? 2'b10 : 2'b01;
     assign response = {operation, opaque, 2'b0, status,
                        operation == 0 ? length : 3'b0, reply_word};
@@ -70,6 +87,8 @@ module i9_game_bus #(
         endcase
     end
     wire misaligned = |(offset & {mask[7], mask[3], mask[1]});
+    wire [63:0] dram_beat = addr[3] ? ram_rdata[127:64] : ram_rdata[63:0];
+    wire [63:0] cached_beat = addr[3] ? lookup_high : lookup_low;
     wire [63:0] shifted_read = read_word >> {offset, 3'b000};
     wire [63:0] masked_read;
     for (genvar lane = 0; lane < 8; lane = lane + 1) begin : lanes
@@ -78,23 +97,68 @@ module i9_game_bus #(
 
     wire [22:3] game_flash_addr = WAD_FLASH[22:3] + addr[22:3];
     wire [22:3] boot_flash_addr = APP_FLASH[22:3] + boot_addr - 20'h40;
-    assign ram_valid = state == BOOT_RAM || state == RAM_SEND;
-    assign ram_write = state == BOOT_RAM || operation == 1;
-    assign ram_addr = state == BOOT_RAM ? boot_addr : addr[22:3];
+    wire ram_access = state == DECODE && !(|addr[63:23]) &&
+                      mask != 0 && operation <= 1 && !misaligned;
+    wire accept_write = ram_access && operation == 1 && ram_ready;
+    wire accept_read_hit = ram_access && operation == 0 && l2_hit;
+    wire fill_l2 = state == RAM_WAIT && ram_done;
+    assign ram_valid = state == BOOT_RAM || state == DMA_READ ||
+                       (ram_access && (operation == 1 || !l2_hit));
+    assign ram_write = state == BOOT_RAM || (state == DECODE && operation == 1);
+    assign ram_addr = state == BOOT_RAM ? boot_addr :
+                      state == DMA_READ ? {dma_source, 1'b0} : addr[22:3];
     assign ram_mask = state == BOOT_RAM ? 8'hff : mask << offset;
-    assign ram_wdata = write_word;
+    assign ram_wdata = state == BOOT_RAM ? boot_word : request_word << {offset, 3'b000};
     assign flash_valid = (state == BOOT_FLASH && ram_ready) || state == FLASH_SEND;
     assign flash_addr = state == BOOT_FLASH ? boot_flash_addr : game_flash_addr;
 
     wire pixels_region = addr[63:16] == 48'h0000_0000_2001;
     wire palette_region = addr[63:10] == 54'(64'h20020000 >> 10);
     wire video_store = state == DECODE && operation == 1 && !video_busy;
-    assign pixels_we = video_store && pixels_region && length == 0 && offset == 0;
+    wire dma_pixels = state == DMA_LOW || state == DMA_HIGH;
+    assign pixels_we = dma_pixels || (video_store && pixels_region && length == 0 && offset == 0);
     assign palette_we = video_store && palette_region && length == 4 && addr[1:0] == 0;
-    assign present = video_store && addr == 64'h20000010 && length == 0;
-    assign pixels_addr = addr[15:3];
+    assign present = state == DMA_PRESENT || (video_store && addr == 64'h20000010 && length == 0);
+    assign pixels_addr = dma_pixels ? {dma_line, state == DMA_HIGH} : addr[15:3];
     assign palette_addr = addr[9:2];
-    assign video_wdata = request_word;
+    assign video_wdata = state == DMA_LOW ? ram_rdata[63:0] :
+                         state == DMA_HIGH ? ram_rdata[127:64] : request_word;
+
+    wire request_accepted = |(request_ready & request_call);
+    wire [22:0] input_address = incoming[67 +: 23];
+    wire [9:0] input_index = input_address[13:4] ^ {1'b0, input_address[22:14]};
+    wire update_l2 = accept_write && l2_hit && length == 0;
+    always @(posedge clk) begin
+        if (reset) begin
+            clear_index <= 0;
+            clearing <= 1;
+        end else if (clearing) begin
+            clear_index <= clear_index + 1'b1;
+            if (&clear_index)
+                clearing <= 0;
+        end
+
+        // The instruction/data ports are held in reset while this 1024-cycle
+        // tag sweep overlaps the SDRAM power-up delay.
+        if (clearing)
+            l2_tags[clear_index] <= 0;
+        else if (fill_l2)
+            l2_tags[l2_index] <= {1'b1, addr[22:14]};
+        else if (accept_write && l2_hit && length != 0)
+            l2_tags[l2_index] <= 0;
+
+        if (fill_l2 || (update_l2 && !addr[3]))
+            l2_low[l2_index] <= fill_l2 ? ram_rdata[63:0] : request_word;
+        if (fill_l2 || (update_l2 && addr[3]))
+            l2_high[l2_index] <= fill_l2 ? ram_rdata[127:64] : request_word;
+
+        if (request_accepted) begin
+            l2_index <= input_index;
+            lookup_tag <= l2_tags[input_index];
+            lookup_low <= l2_low[input_index];
+            lookup_high <= l2_high[input_index];
+        end
+    end
 
     always @(posedge clk) begin
         if (reset) begin
@@ -107,7 +171,7 @@ module i9_game_bus #(
             case (state)
                 BOOT_FLASH: if (flash_ready && ram_ready) state <= BOOT_READ;
                 BOOT_READ: if (flash_done) begin
-                    write_word <= flash_data;
+                    boot_word <= flash_data;
                     state <= BOOT_RAM;
                 end
                 BOOT_RAM: if (ram_ready) state <= BOOT_WRITE;
@@ -115,12 +179,17 @@ module i9_game_bus #(
                     boot_addr <= boot_addr + 1'b1;
                     state <= boot_addr == APP_LAST[22:3] ? IDLE : BOOT_FLASH;
                 end
-                IDLE: begin
-                    prefer_data <= !prefer_data;
-                    if (|(request_ready & request_call)) begin
+                IDLE, REPLY: if (can_accept) begin
+                    if (request_accepted) begin
                         data_port <= prefer_data;
+                        prefer_data <= !prefer_data;
                         {operation, opaque, addr, length, request_word} <= incoming;
                         state <= DECODE;
+                    end else begin
+                        // The other port had first choice on the reply edge.
+                        // The replying port can send a second beat next cycle.
+                        prefer_data <= taking_reply ? data_port : !prefer_data;
+                        state <= IDLE;
                     end
                 end
                 DECODE: begin
@@ -132,8 +201,21 @@ module i9_game_bus #(
                     end else if (misaligned) begin
                         status <= 1;
                     end else if (!(|addr[63:23])) begin
-                        write_word <= request_word << {offset, 3'b000};
-                        state <= RAM_SEND;
+                        if (accept_read_hit) begin
+                            if (length == 0)
+                                reply_word <= cached_beat;
+                            else begin
+                                read_word <= cached_beat;
+                                state <= READ_REPLY;
+                            end
+                        end else if (!ram_ready) begin
+                            state <= DECODE;
+                        end else if (operation == 0) begin
+                            state <= RAM_WAIT;
+                        end
+                        // At this point a store has been accepted by the
+                        // SDRAM controller. A read miss waits for it to drain.
+                        // Hit data is already updated or invalidated above.
                     end else if (addr >= 64'h10000000 && addr < 64'h10600000 && operation == 0) begin
                         if (flash_cached && cached_addr == game_flash_addr) begin
                             read_word <= cached_word;
@@ -147,6 +229,20 @@ module i9_game_bus #(
                         reply_word <= {16'b0, microseconds};
                     end else if (operation == 0 && addr == 64'h20000010 && length == 0) begin
                         reply_word <= {63'b0, video_busy};
+                    end else if (operation == 0 && addr == 64'h20000020 && length == 0) begin
+                        // A blocking read behind the DMA command lets the
+                        // guest reuse its source buffer once the copy drains.
+                        reply_word <= 0;
+                    end else if (operation == 1 && addr == 64'h20000018 && length == 0) begin
+                        if (request_word[3:0] != 0 || request_word > (64'h800000 - 64000)) begin
+                            status <= 2;
+                        end else if (video_busy) begin
+                            state <= DECODE;
+                        end else begin
+                            dma_source <= request_word[22:4];
+                            dma_line <= 0;
+                            state <= DMA_READ;
+                        end
                     end else if (operation == 1 &&
                                ((pixels_region && length == 0) ||
                                 (palette_region && length == 4) ||
@@ -156,11 +252,24 @@ module i9_game_bus #(
                         status <= 2;
                     end
                 end
-                RAM_SEND: if (ram_ready) state <= RAM_WAIT;
                 RAM_WAIT: if (ram_done) begin
-                    read_word <= ram_rdata;
-                    state <= operation == 0 ? READ_REPLY : REPLY;
+                    if (length == 0) begin
+                        reply_word <= dram_beat;
+                        state <= REPLY;
+                    end else begin
+                        read_word <= dram_beat;
+                        state <= READ_REPLY;
+                    end
                 end
+                DMA_READ: if (ram_ready) state <= DMA_WAIT;
+                DMA_WAIT: if (ram_done) state <= DMA_LOW;
+                DMA_LOW: state <= DMA_HIGH;
+                DMA_HIGH: begin
+                    dma_source <= dma_source + 1'b1;
+                    dma_line <= dma_line + 1'b1;
+                    state <= dma_line == 3999 ? DMA_PRESENT : DMA_READ;
+                end
+                DMA_PRESENT: state <= REPLY;
                 FLASH_SEND: if (flash_ready) state <= FLASH_WAIT;
                 FLASH_WAIT: if (flash_done) begin
                     flash_cached <= 1;
@@ -170,7 +279,6 @@ module i9_game_bus #(
                     state <= READ_REPLY;
                 end
                 READ_REPLY: begin reply_word <= masked_read; state <= REPLY; end
-                REPLY: if (response_call[data_port]) state <= IDLE;
                 default: state <= BOOT_FLASH;
             endcase
         end

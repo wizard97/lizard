@@ -20,6 +20,8 @@ class Sdram {
     unsigned read_index = 0;
     unsigned second_write = 0;
     bool writing = false;
+    unsigned burst_words = 0;
+    bool write_burst = false;
     bool initialized = false;
 
 public:
@@ -35,7 +37,7 @@ public:
         const auto address = top.dram_addr;
         if (initialized)
             assert(cycle - last_refresh < 468); // 15.6 us at 30 MHz
-        if (read_at && (cycle == read_at || cycle == read_at + 1)) {
+        if (read_at && cycle >= read_at && cycle < read_at + burst_words) {
             assert(command == 7 && !top.sim_dram_oe);
             top.sim_dram_in = words.at(read_index + (cycle - read_at));
         }
@@ -50,8 +52,10 @@ public:
 
         switch (command) {
         case 7: break;
-        case 0: // Mode register: sequential BL2, CAS2, burst writes.
-            assert(refreshes >= 2 && address == 0x21 && bank == 0);
+        case 0: // Sequential bursts and CAS2.
+            assert(refreshes >= 2 && (address == 0x21 || address == 0x222) && bank == 0);
+            burst_words = address == 0x222 ? 4 : 2;
+            write_burst = address == 0x21;
             initialized = true;
             break;
         case 1:
@@ -79,13 +83,16 @@ public:
         case 4:
         case 5: {
             assert(initialized && row[bank] >= 0 && cycle > activated_at[bank]);
-            assert((address & 0x701) == 0);
+            assert((address & 0x700) == 0);
+            if (command == 5)
+                assert((address & (burst_words - 1)) == 0);
             const unsigned index = (unsigned(row[bank]) << 10) | (bank << 8) | address;
             assert(bool(top.sim_dram_oe) == (command == 4));
             if (command == 4) {
                 words.at(index) = top.sim_dram_out;
                 second_write = index + 1;
-                writing = true;
+                writing = write_burst;
+                written_at[bank] = cycle;
                 ++writes;
             } else {
                 read_index = index;
@@ -233,8 +240,14 @@ int main(int argc, char **argv)
     bool booted = false, held = false, released = false, moved = false;
     bool have_position = false;
     uint64_t first_position = 0;
-    unsigned guest_frames = 0;
+    unsigned guest_frames = 0, presented_frames = 0;
     uint64_t prior_frame = 0, measured_cycles = 0, last_timer = 0;
+    uint64_t render_done = 0;
+    uint64_t first_present = 0, last_present = 0;
+    uint64_t dma_cycles = 0, fence_cycles = 0;
+    uint64_t completed_dma_cycles = 0, completed_fence_cycles = 0;
+    std::array<unsigned, 7> profile = {}, stalled = {};
+    unsigned prior_reads = 0, prior_writes = 0, prior_spi = 0;
     top.buttons_n = 255;
     top.clk = top.sim_sys_clk = top.sim_serial_clk = 0;
     top.eval();
@@ -264,6 +277,27 @@ int main(int argc, char **argv)
     for (uint64_t cycle = 0; cycle < 200000000; ++cycle) {
         const uint64_t tick = cycle * 50;
         video_until(tick);
+        if (top.sim_frame_present) {
+            if (presented_frames++ == 0)
+                first_present = cycle;
+            last_present = cycle;
+            completed_dma_cycles = dma_cycles;
+            completed_fence_cycles = fence_cycles;
+        }
+        if (presented_frames) {
+            dma_cycles += top.sim_frame_dma;
+            fence_cycles += top.sim_data_fence;
+        }
+        if (guest_frames) {
+            const auto events = top.sim_profile;
+            for (unsigned i = 0; i < profile.size(); ++i) {
+                if ((events >> i) & 1) {
+                    ++profile[i];
+                    if (!(events & 1))
+                        ++stalled[i];
+                }
+            }
+        }
         const bool spi_mosi = top.flash_mosi;
         const bool debug_call = top.sim_debug_call;
         const uint64_t debug = top.sim_debug;
@@ -291,9 +325,26 @@ int main(int argc, char **argv)
                 ++guest_frames;
                 std::printf("Guest submitted frame %u at cycle %llu\n", guest_frames,
                             static_cast<unsigned long long>(cycle));
-                if (guest_frames > 1)
+                if (guest_frames > 1) {
                     measured_cycles += cycle - prior_frame;
+                    std::printf("PROFILE frame=%u cycles=%llu update=%llu upload=%llu "
+                                "retired=%u i_wait=%u d_wait=%u ram_i=%u ram_d=%u spi=%u mmio=%u "
+                                "stall_i=%u stall_d=%u stall_ram_i=%u stall_ram_d=%u "
+                                "stall_spi=%u stall_mmio=%u ram_reads=%u ram_writes=%u spi_reads=%u\n",
+                                guest_frames, (unsigned long long)(cycle - prior_frame),
+                                (unsigned long long)(render_done - prior_frame),
+                                (unsigned long long)(cycle - render_done),
+                                profile[0], profile[1], profile[2], profile[3], profile[4],
+                                profile[5], profile[6], stalled[1], stalled[2], stalled[3],
+                                stalled[4], stalled[5], stalled[6], ram.reads - prior_reads,
+                                ram.writes - prior_writes, spi.read_count - prior_spi);
+                }
                 prior_frame = cycle;
+                prior_reads = ram.reads;
+                prior_writes = ram.writes;
+                prior_spi = spi.read_count;
+                profile.fill(0);
+                stalled.fill(0);
                 if (guest_frames == 1) {
                     top.buttons_n = 254;
                     serialize = true;
@@ -306,6 +357,7 @@ int main(int argc, char **argv)
                 if (!(debug & 1) && held) released = true;
                 std::printf("Guest buttons %02x\n", unsigned(debug) & 255);
             } else if (marker == 0x23) {
+                render_done = cycle;
                 const uint64_t position = debug & 0x00ffffffffffffffULL;
                 if (!have_position) {
                     first_position = position;
@@ -327,7 +379,15 @@ int main(int argc, char **argv)
         top.eval();
         assert(top.dram_clk);
         ram.edge(top, cycle);
-        if (guest_frames >= 6 && held && moved && released && video.frames >= 5 && video.different_hash) {
+        if (guest_frames >= 6 && presented_frames == guest_frames && held && moved &&
+            released && video.frames >= 5 && video.different_hash) {
+            const auto present_cycles = last_present - first_present;
+            std::printf("PRESENT: %u framebuffer flips in %llu cycles after first frame, "
+                        "%.2f FPS at 30 MHz, %llu DMA cycles, %llu fence cycles\n",
+                        presented_frames, (unsigned long long)present_cycles,
+                        30000000.0 * (presented_frames - 1) / present_cycles,
+                        (unsigned long long)completed_dma_cycles,
+                        (unsigned long long)completed_fence_cycles);
             std::printf("PASS: %u guest frames, %.2f FPS at 30 MHz after first frame, "
                         "%u SDRAM refreshes, %u reads, %u writes, %u SPI transactions\n",
                         guest_frames, 30000000.0 * (guest_frames - 1) / measured_cycles,

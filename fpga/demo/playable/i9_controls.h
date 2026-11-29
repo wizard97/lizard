@@ -4,6 +4,8 @@
 #define I9_BUTTONS (*(volatile const uint64_t *)0x20000000)
 #define I9_MICROSECONDS (*(volatile const uint64_t *)0x20000008)
 #define I9_PRESENT (*(volatile uint64_t *)0x20000010)
+#define I9_DMA_FRAME (*(volatile uint64_t *)0x20000018)
+#define I9_DMA_DRAIN (*(volatile const uint64_t *)0x20000020)
 #define I9_PIXELS ((volatile uint64_t *)0x20010000)
 #define I9_PALETTE ((volatile uint32_t *)0x20020000)
 

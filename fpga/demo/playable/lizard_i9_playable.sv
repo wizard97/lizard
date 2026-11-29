@@ -15,6 +15,8 @@ module lizard_i9_playable (
     output wire sim_flash_sck, sim_booted, sim_debug_call,
     output wire [63:0] sim_debug,
     output wire [47:0] sim_microseconds,
+    output wire [6:0] sim_profile,
+    output wire sim_frame_present, sim_frame_dma, sim_data_fence,
     input wire [31:0] sim_dram_in,
     output wire [31:0] sim_dram_out,
     output wire sim_dram_oe
@@ -82,7 +84,8 @@ module lizard_i9_playable (
     wire [1:0] request_call, request_ready, response_call, response_ready;
     wire [135:0] request0, request1;
     wire [75:0] response;
-    lizard_cached #(.DATA_PIPE(2'b01), .DCACHE_INDEX_BITS(9)) core (
+    wire instruction_wait, data_wait, retired, data_fence;
+    lizard_cached #(.DATA_PIPE(2'b01), .DCACHE_INDEX_BITS(11)) core (
         .clk(sys_clk), .reset(!booted),
         .mb_send_0_call(request_call[0]), .mb_send_0_rdy(request_ready[0]),
         .mb_send_0_msg(request0),
@@ -94,10 +97,10 @@ module lizard_i9_playable (
         .mb_recv_1_msg(response),
         .db_send_call(debug_call), .db_send_rdy(1'b1), .db_send_msg(debug_value),
         .db_recv_call(), .db_recv_rdy(1'b0), .db_recv_msg(64'b0),
-        .cache_hit(), .cache_miss(), .cache_fill_wait(), .cache_requests(),
-        .cache_request_lost(), .retired(),
+        .cache_hit(), .cache_miss(), .cache_fill_wait(instruction_wait), .cache_requests(),
+        .cache_request_lost(), .retired(retired),
         .data_hit(), .data_miss(), .data_bypass(), .data_refill(), .data_writeback(),
-        .data_fill_wait(), .data_writeback_fault(), .data_fence_active(),
+        .data_fill_wait(data_wait), .data_writeback_fault(), .data_fence_active(data_fence),
         .data_hit_under_refill(), .data_hit_under_writeback()
 `ifdef VERILATOR
         , .disable_core_turnover(1'b0), .inspect_address(23'b0), .inspect_byte(),
@@ -108,7 +111,8 @@ module lizard_i9_playable (
     wire ram_valid, ram_write, ram_ready, ram_done, dram_dq_oe;
     wire [22:3] ram_addr, flash_addr;
     wire [7:0] ram_mask, buttons, palette_addr;
-    wire [63:0] ram_wdata, ram_rdata, flash_data, video_wdata;
+    wire [63:0] ram_wdata, flash_data, video_wdata;
+    wire [127:0] ram_rdata;
     wire [31:0] dram_dq_out;
     wire flash_valid, flash_ready, flash_done, flash_sck;
     wire [47:0] microseconds;
@@ -157,6 +161,15 @@ module lizard_i9_playable (
     assign sim_booted = booted;
     assign sim_debug = debug_value;
     assign sim_microseconds = microseconds;
+    wire bus_active = bus.state > 4;
+    wire ram_active = bus_active && !(|bus.addr[63:23]);
+    assign sim_profile = {bus_active && bus.addr[31:28] == 2,
+                          bus_active && bus.addr[31:28] == 1,
+                          ram_active && bus.data_port, ram_active && !bus.data_port,
+                          data_wait, instruction_wait, retired};
+    assign sim_frame_present = present;
+    assign sim_frame_dma = bus_active && bus.addr == 64'h20000018 && !bus.response_ready[1];
+    assign sim_data_fence = data_fence;
     assign sim_debug_call = debug_call;
 `else
     USRMCLK flash_clock (.USRMCLKI(flash_sck), .USRMCLKTS(1'b0));
