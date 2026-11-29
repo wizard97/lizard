@@ -7,7 +7,7 @@ from lizard.util.rtl.pipeline_stage import DropControllerInterface, PipelineStag
 from lizard.util.rtl.killable_pipeline_wrapper import InputPipelineAdapterInterface, OutputPipelineAdapterInterface, PipelineWrapper
 from lizard.core.rtl.kill_unit import PipelineKillDropController
 from lizard.core.rtl.controlflow import KillType
-from lizard.util.rtl.multiply import MulPipelined, MulPipelinedInterface
+from lizard.util.rtl.multiply import MulPipelined, MulPipelinedInterface, ShortMultiplier
 
 
 @bit_struct_generator
@@ -39,10 +39,11 @@ class MultInternal(Model):
         m.variant(name='in_{}'.format(m.name))
         for m in PipelineStageInterface(MultIn(), None).methods.values()
     ])
-    s.multiplier = MulPipelined(
-        MulPipelinedInterface(XLEN, keep_upper=True),
-        nstages=num_stages,
-        use_mul=True)
+    interface = MulPipelinedInterface(XLEN, keep_upper=True)
+    if num_stages in (1, 2):
+      s.multiplier = ShortMultiplier(interface, num_stages)
+    else:
+      s.multiplier = MulPipelined(interface, nstages=num_stages, use_mul=True)
 
     # PYMTL_BROKEN
     # double array in combinational block

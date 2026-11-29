@@ -418,3 +418,141 @@ class MulCombinational(Model):
       @s.combinational
       def trunc_prod():
         s.mult_res.v = s.tmp_res[:plen]
+
+
+class ShortMultiplier(Model):
+  """Full-width product in one or two ready/valid stages.
+
+  Split the second operand into up to four chunks. Multiply each chunk by
+  the first operand and reduce the shifted rows with two carry-save steps
+  and one final adder. The two-stage version registers the unsigned product and
+  sign correction before subtracting the correction from the upper half.
+  Each input has independent signedness, including mixed-sign products.
+  Either version accepts one multiply per cycle when the output can drain.
+  A full output stage holds its result until take is called.
+  """
+
+  def __init__(s, interface, num_stages):
+    UseInterface(s, interface)
+    data_len = s.interface.DataLen
+    assert data_len > 0 and s.interface.KeepUpper
+    assert num_stages in (1, 2)
+    product_bits = 2 * data_len
+    sign_bit = data_len - 1
+    num_chunks = 4
+    chunk_bits = (data_len + num_chunks - 1) // num_chunks
+    num_rows = (data_len + chunk_bits - 1) // chunk_bits
+    row_bits = data_len + chunk_bits
+    row_padding = product_bits - row_bits
+    s.rows = [Wire(row_bits) for _ in range(num_rows)]
+    s.digits = [Wire(chunk_bits) for _ in range(num_rows)]
+    s.aligned = [Wire(product_bits) for _ in range(num_chunks)]
+    s.sum0 = Wire(product_bits)
+    s.carry0 = Wire(product_bits)
+    s.sum1 = Wire(product_bits)
+    s.carry1 = Wire(product_bits)
+    s.sign_a = Wire(1)
+    s.sign_b = Wire(1)
+    s.correction_a = Wire(data_len)
+    s.correction_b = Wire(data_len)
+    s.correction = Wire(data_len)
+    s.unsigned_product = Wire(product_bits)
+    s.stage_product = Wire(product_bits)
+    s.stage_correction = Wire(data_len)
+    s.product = Wire(product_bits)
+    s.result = Register(RegisterInterface(product_bits, enable=True))
+    s.valid = Register(RegisterInterface(1, enable=True), reset_value=0)
+    s.ready = Wire(1)
+    s.stage_valid = Wire(1)
+
+    for i in range(num_rows):
+      low = chunk_bits * i
+      high = min(data_len, low + chunk_bits)
+      padding = chunk_bits - (high - low)
+      if padding:
+
+        @s.combinational
+        def short_digit(i=i, low=low, high=high, padding=padding):
+          s.digits[i].v = concat(Bits(padding, 0), s.mult_src2[low:high])
+      else:
+
+        @s.combinational
+        def full_digit(i=i, low=low, high=high):
+          s.digits[i].v = s.mult_src2[low:high]
+
+      @s.combinational
+      def row(i=i):
+        s.rows[i].v = s.mult_src1 * s.digits[i]
+
+      if row_padding:
+
+        @s.combinational
+        def align(i=i, shift=chunk_bits * i):
+          s.aligned[i].v = concat(Bits(row_padding, 0), s.rows[i]) << shift
+      else:
+        # A one-bit operand has a single row already at full product width.
+
+        @s.combinational
+        def align_single_row(i=i):
+          s.aligned[i].v = s.rows[i]
+
+    for i in range(num_rows, num_chunks):
+
+      @s.combinational
+      def unused_row(i=i):
+        s.aligned[i].v = 0
+
+    @s.combinational
+    def product():
+      s.sum0.v = s.aligned[0] ^ s.aligned[1] ^ s.aligned[2]
+      s.carry0.v = ((s.aligned[0] & s.aligned[1]) |
+                    ((s.aligned[0] | s.aligned[1]) & s.aligned[2])) << 1
+      s.sum1.v = s.sum0 ^ s.carry0 ^ s.aligned[3]
+      s.carry1.v = ((s.sum0 & s.carry0) |
+                    ((s.sum0 | s.carry0) & s.aligned[3])) << 1
+      s.unsigned_product.v = s.sum1 + s.carry1
+      s.sign_a.v = s.mult_src1_signed and s.mult_src1[sign_bit]
+      s.sign_b.v = s.mult_src2_signed and s.mult_src2[sign_bit]
+      s.correction_a.v = s.mult_src2 if s.sign_a else 0
+      s.correction_b.v = s.mult_src1 if s.sign_b else 0
+      s.correction.v = s.correction_a + s.correction_b
+
+    @s.combinational
+    def finish():
+      s.product.v = concat(
+          s.stage_product[data_len:product_bits] - s.stage_correction,
+          s.stage_product[0:data_len])
+      s.ready.v = not s.valid.read_data or s.take_call
+      s.result.write_call.v = not s.reset and s.ready and s.stage_valid
+
+    s.connect(s.valid.write_call, s.ready)
+    s.connect(s.valid.write_data, s.stage_valid)
+    s.connect(s.result.write_data, s.product)
+    s.connect(s.peek_rdy, s.valid.read_data)
+    s.connect(s.take_rdy, s.valid.read_data)
+    s.connect(s.peek_res, s.result.read_data)
+
+    if num_stages == 1:
+      s.connect_wire(s.stage_valid, s.mult_call)
+      s.connect_wire(s.stage_product, s.unsigned_product)
+      s.connect_wire(s.stage_correction, s.correction)
+      s.connect(s.mult_rdy, s.ready)
+    else:
+      s.rows_valid = Register(RegisterInterface(1, enable=True), reset_value=0)
+      s.rows_product = Register(RegisterInterface(product_bits, enable=True))
+      s.rows_correction = Register(RegisterInterface(data_len, enable=True))
+      s.capture_rows = Wire(1)
+      s.connect(s.stage_valid, s.rows_valid.read_data)
+      s.connect(s.stage_product, s.rows_product.read_data)
+      s.connect(s.stage_correction, s.rows_correction.read_data)
+      s.connect(s.rows_valid.write_call, s.mult_rdy)
+      s.connect(s.rows_valid.write_data, s.mult_call)
+      s.connect(s.rows_product.write_call, s.capture_rows)
+      s.connect(s.rows_product.write_data, s.unsigned_product)
+      s.connect(s.rows_correction.write_call, s.capture_rows)
+      s.connect(s.rows_correction.write_data, s.correction)
+
+      @s.combinational
+      def ready_rows():
+        s.mult_rdy.v = not s.stage_valid or s.ready
+        s.capture_rows.v = not s.reset and s.mult_rdy and s.mult_call
