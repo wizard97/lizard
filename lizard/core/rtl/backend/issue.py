@@ -79,7 +79,8 @@ class Issue(Model):
                num_pregs,
                num_slots,
                num_updated,
-               set_ordered=IssueOutOfOrder):
+               set_ordered=IssueOutOfOrder,
+               prioritize_store_addresses=False):
 
     UseInterface(s, interface)
     s.NumPregs = num_pregs
@@ -135,7 +136,8 @@ class Issue(Model):
     s.iq = CompactingIssueQueue(
         queue_interface,
         num_slots,
-        registered_credit=set_ordered is IssueOutOfOrder)
+        registered_credit=set_ordered is IssueOutOfOrder,
+        prioritize_ordered=prioritize_store_addresses)
 
     # Connect up ordered module
     s.set_ordered = set_ordered()

@@ -3,6 +3,7 @@ from pymtl import *
 from lizard.util.rtl.interface import Interface, UseInterface
 from lizard.util.rtl.method import MethodSpec
 from lizard.util.rtl.types import canonicalize_type
+from lizard.util.rtl.register import Register, RegisterInterface
 from lizard.util.rtl.registerfile import RegisterFile
 from lizard.util.rtl.overlap_checker import AlignedOverlapChecker, OverlapCheckerInterface
 from lizard.util.rtl.logic import LogicOperatorInterface, Or
@@ -11,10 +12,27 @@ from lizard.bitutil import clog2, clog2nz
 from lizard.bitutil.bit_struct_generator import *
 
 
+def StorePendingSpec(nslots, addr_type, size_type, seq_nbits=0):
+  args = {'live_mask': Bits(nslots), 'addr': addr_type, 'size': size_type}
+  if seq_nbits:
+    args['seq'] = Bits(seq_nbits)
+  return MethodSpec('store_pending', args=args, rets={'pending': Bits(1)},
+                    call=False, rdy=False)
+
+
+def EnterStoreAddressSpec(store_id_type, addr_type, size_type, seq_nbits=0):
+  args = {'id_': store_id_type, 'addr': addr_type, 'size': size_type}
+  if seq_nbits:
+    args['seq'] = Bits(seq_nbits)
+  return MethodSpec('enter_store_address', args=args, rets=None,
+                    call=True, rdy=False)
+
+
 class MemoryFlowManagerInterface(Interface):
 
-  def __init__(s, addr_len, max_size, nslots):
+  def __init__(s, addr_len, max_size, nslots, seq_nbits=0):
     s.nslots = nslots
+    s.SeqNbits = seq_nbits
     s.max_size = max_size
     s.StoreID = canonicalize_type(clog2nz(nslots))
     s.Addr = canonicalize_type(addr_len)
@@ -23,19 +41,7 @@ class MemoryFlowManagerInterface(Interface):
     s.Data = Bits(max_size * 8)
 
     super(MemoryFlowManagerInterface, s).__init__([
-        MethodSpec(
-            'store_pending',
-            args={
-                'live_mask': Bits(nslots),
-                'addr': s.Addr,
-                'size': s.Size,
-            },
-            rets={
-                'pending': Bits(1),
-            },
-            call=False,
-            rdy=False,
-        ),
+        StorePendingSpec(nslots, s.Addr, s.Size, seq_nbits),
         LoadReplySpec(s.Data),
         MethodSpec(
             'store_data_available',
@@ -76,17 +82,7 @@ class MemoryFlowManagerInterface(Interface):
             call=True,
             rdy=False,
         ),
-        MethodSpec(
-            'enter_store_address',
-            args={
-                'id_': s.StoreID,
-                'addr': s.Addr,
-                'size': s.Size,
-            },
-            rets=None,
-            call=True,
-            rdy=False,
-        ),
+        EnterStoreAddressSpec(s.StoreID, s.Addr, s.Size, seq_nbits),
         MethodSpec(
             'enter_store_data',
             args={
@@ -109,6 +105,11 @@ def AddrSizePair(addr_len, size_len):
 
 
 class MemoryFlowManager(Model):
+  """Track pending store addresses and data and arbitrate memory requests.
+
+  When the interface carries ROB sequences, only stores older than the
+  querying load participate in the overlap check.
+  """
 
   def __init__(s, interface, MemMsg, store_credits):
     UseInterface(s, interface)
@@ -137,6 +138,20 @@ class MemoryFlowManager(Model):
     s.connect_m(s.memory_arbiter.store_acks_outstanding,
                 s.store_acks_outstanding)
 
+    if s.interface.SeqNbits:
+      s.require(MethodSpec('get_head', args={},
+                           rets={'seq': Bits(s.interface.SeqNbits)},
+                           call=False, rdy=True))
+      # Address validity guards these registers when a store ID is reused.
+      s.store_seq = [Register(RegisterInterface(s.interface.SeqNbits, enable=True))
+                     for _ in range(s.interface.nslots)]
+      s.older_store = [Wire(1) for _ in range(s.interface.nslots)]
+      s.access_wrapped = Wire(1)
+
+      @s.combinational
+      def access_age():
+        s.access_wrapped.v = s.store_pending_seq < s.get_head_seq
+
     s.overlapped_and_live = [Wire(1) for _ in range(s.interface.nslots)]
     # PYMTL_BROKEN for some reason reduce_or verilates, but then the C++ fails to compile
     s.or_ = Or(LogicOperatorInterface(s.interface.nslots))
@@ -150,11 +165,34 @@ class MemoryFlowManager(Model):
 
       s.connect(s.or_.op_in_[i], s.overlapped_and_live[i])
 
-      @s.combinational
-      def check_overlapped(i=i):
-        s.overlapped_and_live[i].v = not s.overlap_checkers[
-            i].check_disjoint and s.store_pending_live_mask[
-                i] and s.address_valid_table.dump_out[i]
+      if s.interface.SeqNbits:
+        s.connect(s.store_seq[i].write_data, s.enter_store_address_seq)
+
+        # Record the store sequence on the same call that saves its address.
+        @s.combinational
+        def record_age(i=i):
+          s.store_seq[i].write_call.v = s.enter_store_address_call and s.enter_store_address_id_ == i
+
+        @s.combinational
+        def check_age(i=i):
+          # Indices below the head come after the high segment of the ROB.
+          # Reverse the numeric ordering when exactly one access wraps.
+          s.older_store[i].v = ((s.store_seq[i].read_data < s.store_pending_seq) ^
+                                (s.store_seq[i].read_data < s.get_head_seq) ^
+                                s.access_wrapped)
+
+        @s.combinational
+        def check_overlapped(i=i):
+          s.overlapped_and_live[i].v = (
+              s.older_store[i] and not s.overlap_checkers[i].check_disjoint and
+              s.store_pending_live_mask[i] and s.address_valid_table.dump_out[i])
+      else:
+
+        @s.combinational
+        def check_overlapped(i=i):
+          s.overlapped_and_live[i].v = not s.overlap_checkers[
+              i].check_disjoint and s.store_pending_live_mask[
+                  i] and s.address_valid_table.dump_out[i]
 
     s.connect(s.store_pending_pending, s.or_.op_out)
 

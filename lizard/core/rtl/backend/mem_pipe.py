@@ -6,6 +6,7 @@ from lizard.core.rtl.messages import MemFunc, DispatchMsg, ExecuteMsg
 from lizard.util.rtl.pipeline_stage import PipelineStageInterface
 from lizard.core.rtl.memory_arbiter import LoadReplySpec, LoadRequestSpec, MemoryControlSpec
 from lizard.core.rtl.controlflow import KillType
+from lizard.core.rtl.memoryflow import EnterStoreAddressSpec, StorePendingSpec
 from lizard.config.general import *
 
 
@@ -71,33 +72,11 @@ def MemRequestInterface():
   ])
 
 
-def mem_request_methods():
+def mem_request_methods(seq_nbits):
   return (
-      MethodSpec(
-          'store_pending',
-          args={
-              'live_mask': Bits(STORE_QUEUE_SIZE),
-              'addr': XLEN,
-              'size': MEM_SIZE_NBITS,
-          },
-          rets={
-              'pending': Bits(1),
-          },
-          call=False,
-          rdy=False,
-      ),
+      StorePendingSpec(STORE_QUEUE_SIZE, XLEN, MEM_SIZE_NBITS, seq_nbits),
       LoadRequestSpec(XLEN, MEM_SIZE_NBITS),
-      MethodSpec(
-          'enter_store_address',
-          args={
-              'id_': STORE_IDX_NBITS,
-              'addr': XLEN,
-              'size': MEM_SIZE_NBITS,
-          },
-          rets=None,
-          call=True,
-          rdy=False,
-      ),
+      EnterStoreAddressSpec(STORE_IDX_NBITS, XLEN, MEM_SIZE_NBITS, seq_nbits),
       MethodSpec(
           'valid_store_mask',
           args=None,
@@ -112,10 +91,13 @@ def mem_request_methods():
 
 class MemRequestStage(Model):
 
-  def __init__(s, interface):
+  def __init__(s, interface, seq_nbits=0):
     UseInterface(s, interface)
 
-    s.require(*mem_request_methods())
+    s.require(*mem_request_methods(seq_nbits))
+    if seq_nbits:
+      s.connect(s.store_pending_seq, s.process_in_.hdr_seq)
+      s.connect(s.enter_store_address_seq, s.process_in_.hdr_seq)
 
     s.len = Wire(MEM_SIZE_NBITS)
     # PYMTL_BROKEN
@@ -260,7 +242,7 @@ def LsuMemPipeInterface():
 
 class LsuMemPipe(Model):
 
-  def __init__(s, interface, slots):
+  def __init__(s, interface, slots, seq_nbits=0):
     assert 1 <= slots <= 4
     UseInterface(s, interface)
     s.require(
@@ -271,7 +253,7 @@ class LsuMemPipe(Model):
         MemoryControlSpec(),
     )
     slot_bits = clog2(max(2, slots))
-    s.request = MemRequestStage(MemRequestInterface())
+    s.request = MemRequestStage(MemRequestInterface(), seq_nbits)
     s.response = MemResponseStage(MemResponseInterface())
     s.issue_msg = Wire(DispatchMsg())
     s.issue_rdy = Wire(1)

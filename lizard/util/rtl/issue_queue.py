@@ -65,7 +65,8 @@ class IssueQueueInterface(Interface):
 
 class CompactingIssueQueue(Model):
 
-  def __init__(s, interface, num_slots, registered_credit):
+  def __init__(s, interface, num_slots, registered_credit,
+               prioritize_ordered=False):
     UseInterface(s, interface)
     last = num_slots - 1
     notifications = s.interface.NumNotify
@@ -81,6 +82,14 @@ class CompactingIssueQueue(Model):
     s.next_payload = [Wire(s.interface.SlotType) for _ in range(num_slots)]
     s.ready = Wire(num_slots)
     s.ordered = Wire(num_slots)
+    if prioritize_ordered:
+      s.ready_store = Wire(num_slots)
+      s.ready_load = Wire(num_slots)
+      s.store_grant = Wire(num_slots)
+      s.overtaken_load = Wire(num_slots)
+      s.overtaken = [Register(RegisterInterface(1), reset_value=0)
+                     for _ in range(num_slots)]
+      s.next_overtaken = [Wire(1) for _ in range(num_slots)]
     s.occupied = [Wire(1) for _ in range(num_slots)]
     s.payload_reg = [Register(RegisterInterface(s.interface.SlotType, enable=True))
                      for _ in range(num_slots)]
@@ -145,7 +154,52 @@ class CompactingIssueQueue(Model):
         s.slot[i][rdy1].v = s.payload[i][rdy1] or s.wake1[i] != 0
         s.issue[i].v = s.grant[i] and s.remove_call
 
-      if i == 0:
+      if prioritize_ordered:
+
+        @s.combinational
+        def classify(i=i):
+          s.ready_store[i].v = s.ready[i] and s.ordered[i]
+          s.overtaken_load[i].v = s.occupied[i] and s.overtaken[i].read_data
+
+        if i == 0:
+          s.connect_wire(s.store_grant[0], s.ready_store[0])
+
+          @s.combinational
+          def first_grant():
+            s.ready_load[0].v = s.ready[0] and not s.ordered[0]
+            s.grant[0].v = s.store_grant[0] or (
+                s.ready_store == 0 and s.ready_load[0])
+        else:
+
+          @s.combinational
+          def store_priority_grant(i=i):
+            s.store_grant[i].v = s.ready_store[i] and s.ready_store[:i] == 0
+            s.ready_load[i].v = (
+                s.ready[i] and not s.ordered[i] and
+                (s.occupancy[:i] & s.ordered[:i]) == 0 and
+                s.overtaken_load[:i] == 0)
+            s.grant[i].v = s.store_grant[i] or (
+                s.ready_store == 0 and s.ready_load[i] and s.ready_load[:i] == 0)
+
+        # Drain loads that a store passed before admitting younger loads.
+        if i < last:
+
+          @s.combinational
+          def note_overtake(i=i):
+            s.next_overtaken[i].v = s.overtaken[i].read_data or (
+                not s.ordered[i] and s.remove_call and s.store_grant[i + 1:] != 0)
+        else:
+
+          @s.combinational
+          def note_overtake(i=i):
+            s.next_overtaken[i].v = s.overtaken[i].read_data
+
+        @s.combinational
+        def move_overtake(i=i, j=min(i + 1, last)):
+          s.overtaken[i].write_data.v = s.next_overtaken[i]
+          if s.shift_in[i]:
+            s.overtaken[i].write_data.v = s.next_overtaken[j] if i < last else 0
+      elif i == 0:
         s.connect_wire(s.grant[0], s.ready[0])
       else:
 
