@@ -44,6 +44,8 @@ parser.add_argument('--profile', type=int, choices=(33, 35),
                     help='use the single-issue core profile for this clock')
 parser.add_argument('--prioritize-store-addresses', action='store_true',
                     help='prefer ready store addresses in the compact memory queue')
+parser.add_argument('--i9-128-layout', action='store_true',
+                    help='use the module names from the 128-entry i9 timing runs')
 parser.add_argument('--compact-issue', action='store_true')
 parser.add_argument('--late-issue-kill', action='store_true')
 parser.add_argument('--address-pipe', action='store_true')
@@ -147,7 +149,13 @@ cpu.explicit_modulename = 'proc'
 cpu.elaborate()
 # PyMTL hashes the address of callable constructor arguments into module names.
 # Pin those names to the names used for synthesis and routing.
-if args.native:
+if args.native and (args.i9_128_layout or args.profile == 35):
+    aliases = {
+        cpu.alu.class_name: 'ForwardingPipelineStage_0x440c0812293ca5e',
+        cpu.m_pipe.mult.class_name: 'PipelineWrapper_0x208f06f0f43b8631',
+        cpu.commit.rob.class_name: 'ReorderBuffer_0x52b5b9e0f44408ef',
+    }
+elif args.native:
     aliases = {
         cpu.alu.class_name: 'ForwardingPipelineStage_0x41c449c7e12624d1',
         cpu.m_pipe.mult.class_name: 'PipelineWrapper_0x24ce8a7c43067f06',

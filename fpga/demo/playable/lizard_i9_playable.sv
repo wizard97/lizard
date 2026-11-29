@@ -36,7 +36,9 @@ module lizard_i9_playable #(
     assign sys_lock = 1;
     assign video_lock = 1;
 `else
-    if (SYS_MHZ == 33) begin : clock33
+    if (SYS_MHZ == 35) begin : clock35
+        i9_pll_35 core_pll (.ref_clk(clk), .sys_clk(sys_clk), .locked(sys_lock));
+    end else if (SYS_MHZ == 33) begin : clock33
         i9_pll_33 core_pll (.ref_clk(clk), .sys_clk(sys_clk), .locked(sys_lock));
     end else begin : clock30
         i9_pll_30 core_pll (.ref_clk(clk), .feedback_out(), .sys_clk(sys_clk), .locked(sys_lock));
@@ -180,11 +182,15 @@ module lizard_i9_playable #(
                           bus_active && bus.addr[31:28] == 1,
                           ram_active && bus.data_port, ram_active && !bus.data_port,
                           data_wait, instruction_wait, retired};
+`ifdef LIZARD_VEX
+    assign sim_branch_event = 0;
+`else
     wire branch_resolved = core.cpu.branch$btb_write_call;
     wire conditional_resolved = branch_resolved && core.cpu.branch_conditional;
     wire branch_missed = branch_resolved && core.cpu.cflow.branch_redirect_;
     assign sim_branch_event = {conditional_resolved && branch_missed, conditional_resolved,
                                branch_missed, branch_resolved};
+`endif
     assign sim_frame_present = present;
     assign sim_frame_dma = bus_active && bus.addr == 64'h20000018 && !bus.response_ready[1];
     assign sim_data_fence = data_fence;

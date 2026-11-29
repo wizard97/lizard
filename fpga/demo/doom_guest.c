@@ -36,7 +36,7 @@ static void marker(unsigned tag, uint64_t payload)
 #else
 extern unsigned char __heap_start[], __heap_end[];
 #if defined(I9_PLAYABLE)
-struct heap_block {
+struct __attribute__((aligned(16))) heap_block {
     size_t size;
     struct heap_block *next;
 };
@@ -49,7 +49,12 @@ static uintptr_t next_alloc;
 static void marker(unsigned tag, uint64_t payload)
 {
     uint64_t word = ((uint64_t)tag << 56) | payload;
+#if __riscv_xlen == 32
+    *(volatile uint32_t *)0x30000004 = word >> 32;
+    *(volatile uint32_t *)0x30000000 = word;
+#else
     asm volatile ("csrw 0x7c0, %0" :: "r"(word) : "memory");
+#endif
 }
 #endif
 
@@ -259,7 +264,7 @@ static int wad_eof(void *handle)
 static void game_time(int *seconds, int *useconds)
 {
 #if defined(I9_PLAYABLE)
-    const uint64_t elapsed = I9_MICROSECONDS;
+    const uintptr_t elapsed = I9_MICROSECONDS;
     *seconds = 1 + elapsed / 1000000;
     *useconds = elapsed % 1000000;
 #else
