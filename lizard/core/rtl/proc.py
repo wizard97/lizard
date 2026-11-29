@@ -7,6 +7,7 @@ from lizard.core.rtl.memoryflow import MemoryFlowManager, MemoryFlowManagerInter
 from lizard.core.rtl.csr_manager import CSRManager, CSRManagerInterface
 from lizard.util.rtl.cam import RandomReplacementCAM, CAMInterface
 from lizard.core.rtl.frontend.fetch import Fetch, FetchInterface
+from lizard.core.rtl.frontend.branch_predictor import BranchPredictor
 from lizard.core.rtl.frontend.decode import Decode, DecodeInterface
 from lizard.core.rtl.backend.rename import Rename, RenameInterface
 from lizard.core.rtl.backend.issue_selector import IssueSelector
@@ -158,7 +159,12 @@ class Proc(Model):
     s.connect_m(s.db_send, s.csr.debug_send)
 
     # BTB
-    s.btb = RandomReplacementCAM(CAMInterface(XLEN, XLEN), BTB_SIZE)
+    if NATIVE_CORE:
+      s.btb = BranchPredictor(CAMInterface(XLEN, XLEN), BTB_INDEX_BITS,
+                              DIRECTION_INDEX_BITS, HISTORY_BITS, RAS_DEPTH,
+                              RAS_SNAPSHOT_BITS, HISTORY_CAPTURE_BITS)
+    else:
+      s.btb = RandomReplacementCAM(CAMInterface(XLEN, XLEN), BTB_SIZE)
 
     # Fetch
     s.fetch_interface = FetchInterface()
@@ -269,6 +275,16 @@ class Proc(Model):
     s.connect_m(s.branch.in_peek, s.pipe_selector.branch_peek)
     s.connect_m(s.branch.in_take, s.pipe_selector.branch_take)
     s.connect_m(s.btb.write, s.branch.btb_write)
+    s.branch_conditional = Wire(1)
+    s.connect(s.branch_conditional, s.branch.btb_class_conditional)
+    if NATIVE_CORE:
+      s.connect(s.btb.conditional, s.branch_conditional)
+      s.connect(s.btb.read_inst, s.fetch.prediction_inst)
+      s.connect(s.btb.read_accept, s.fetch.prediction_accept)
+      s.connect(s.btb.write_push, s.branch.ras_hint_push)
+      s.connect(s.btb.write_pop, s.branch.ras_hint_pop)
+      s.connect(s.btb.branch_redirect, s.cflow.branch_mispredict)
+      s.connect(s.btb.commit_redirect, s.cflow.commit_flush)
 
     ## CSR
     s.csr_pipe_interface = CSRInterface()

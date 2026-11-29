@@ -122,6 +122,15 @@ class Fetch(Model):
     s.connect(s.in_flight.write_data, 1)
     s.connect(s.in_flight.write_call, s.advance_f0)
     s.connect(s.peek_msg, s.fetch_msg.read_data)
+    if NATIVE_CORE:
+      s.prediction_inst = OutPort(ILEN)
+      s.prediction_accept = OutPort(1)
+      s.connect(s.prediction_inst, s.inst_from_mem)
+
+      @s.combinational
+      def accept_prediction():
+        s.prediction_accept.v = (s.fetch_msg.write_call and
+                                s.drop_unit.output_data.stat == MemMsgStatus.OK)
 
     @s.combinational
     def handle_f1():

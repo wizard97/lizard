@@ -191,7 +191,8 @@ def BranchMsg():
 @bit_struct_generator
 def JumpMsg():
   return [
-      Field('bogus', 1),
+      Field('ras_push', 1),
+      Field('ras_pop', 1),
   ]
 
 

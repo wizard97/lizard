@@ -50,7 +50,25 @@ class BranchStage(Model):
             call=True,
             rdy=False,
         ),
+        MethodSpec(
+            'btb_class',
+            args={'conditional': Bits(1)},
+            rets=None,
+            call=False,
+            rdy=False,
+        ),
     )
+
+    if NATIVE_CORE:
+      s.require(
+          MethodSpec('ras_hint',
+                     args={'push': Bits(1), 'pop': Bits(1)},
+                     rets=None, call=False, rdy=False))
+
+      @s.combinational
+      def return_hint():
+        s.ras_hint_push.v = s.msg_.op_class == OpClass.OP_CLASS_JUMP and s.msg_.jump_msg_ras_push
+        s.ras_hint_pop.v = s.msg_.op_class == OpClass.OP_CLASS_JUMP and s.msg_.jump_msg_ras_pop
 
     s.connect(s.process_accepted, 1)
 
@@ -134,6 +152,7 @@ class BranchStage(Model):
       s.btb_write_value.v = s.branch_target_
       s.btb_write_remove.v = not s.take_branch_
       s.btb_write_call.v = s.process_call
+      s.btb_class_conditional.v = s.msg_.op_class == OpClass.OP_CLASS_BRANCH
 
   def line_trace(s):
     return s.process_in_.hdr_seq.hex()[2:]
