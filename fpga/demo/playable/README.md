@@ -1,11 +1,13 @@
-# Colorlight i9 v7.2 playable prototype
+# Colorlight i9 v7.2 playable prototype at 30 MHz
 
 This board top uses the six-entry, one-stage RV64M Lizard profile, a 64-entry
-BTB, 16 KiB I-cache and 8 KiB D-cache. The processor and SDRAM operate at
-25 MHz. DVI video uses the HDMI connector on the Muse Lab i5/i9 Ext Board
-and a dedicated PLL for the 125 MHz DDR serializer. Scanout doubles the
-320×200 indexed image into a 640×480 raster with black borders. A new palette
-and framebuffer become visible together at vertical blank.
+BTB, 16 KiB I-cache and 8 KiB D-cache. The onboard 25 MHz oscillator feeds
+the 30 MHz CPU/SDRAM PLL and the 125 MHz video PLL. Raster timing still
+uses the oscillator's 25 MHz clock. Scanout doubles the 320×200 indexed
+image into a 640×480 raster with black borders. The framebuffer and palette
+use dual-clock RAM, and a synchronized page flip transfers ownership at
+vertical blank. The 30 MHz timer advances once every 30 cycles, preserving
+the microsecond MMIO interface and the 8 ms game-button debounce.
 
 The guest starts the shareware episode at E1M1, reads a real timer, and accepts
 eight buttons. Audio and persistent saves are outside this prototype. The
@@ -36,6 +38,8 @@ and [carrier schematic](https://github.com/wuxx/Colorlight-FPGA-Projects/blob/ma
 The [M12L64322A datasheet](https://www.esmt.com.tw/upload/pdf/ESMT/datasheets/M12L64322A%282U%29.pdf)
 specifies SDRAM startup, CAS2 reads and refresh. The module ties byte masks
 low, so the SDRAM controller merges partial writes with a preceding read.
+The 30 MHz profile allows 210 µs before SDRAM initialization and schedules
+refresh every 12 µs. SPI flash is clocked at 15 MHz.
 
 ## Address map
 
@@ -61,7 +65,7 @@ Use RV64 bare-metal GCC with `rv64im_zicsr_zifencei` support. From
 `fpga/demo`, generate the core and apply the low-latency arithmetic profile.
 
 ```bash
-out=build/playable
+out=build/playable/30mhz
 mkdir -p "$out/include"
 cd build
 PYTHONHASHSEED=0 PYTHONPATH="$(cd ../../.. && pwd)${PYTHONPATH:+:$PYTHONPATH}" \
@@ -103,27 +107,34 @@ env -u PYTHONHOME -u PYTHONPATH verilator --cc --exe --build -j 8 --assert \
 The test boots from a serial-flash pin model, checks the SDRAM startup and
 refresh protocol and verifies the copied guest image. It applies and releases
 a forward button, verifies that the player moves, and decodes the DDR
-output back to RGB pixels. In the E1M1 simulation the first frame arrived
-after 126.5 million core cycles, about 5.06 seconds at 25 MHz. The following
-six game frames averaged 9.61 rendered frames per second. The display
-scans at about 59.5 Hz and repeats the current frame until a new one arrives.
+output back to RGB pixels. The simulator drives the three clocks at their
+30:25:125 MHz rates and checks that the timer advances 1,000 microseconds
+per 30,000 CPU cycles. The E1M1 test completed seven submitted game frames,
+with an average of 11.54 rendered FPS over six frame intervals. The earlier
+25 MHz build measured 9.61 FPS with the same guest binary. The display scans
+at about 59.5 Hz and repeats the current frame until a new one arrives.
 
 ## Synthesize, route and pack
 
 ```bash
-yosys -p "read_verilog -sv ${core[*]} ${board[*]} playable/i9_video_pll.v; \
+yosys -p "read_verilog -sv ${core[*]} ${board[*]} playable/i9_video_pll.v i9_pll_30.v; \
     synth_ecp5 -top lizard_i9_playable -json $out/mapped.json"
-nextpnr-ecp5 --45k --package CABGA381 --speed 6 --freq 25 --seed 3 --threads 4 \
-    --parallel-refine --placer-heap-timingweight 25 --router router2 \
+nextpnr-ecp5 --45k --package CABGA381 --speed 6 --freq 30 --seed 5 --threads 4 \
+    --parallel-refine --placer-heap-timingweight 30 --router router2 --tmg-ripup \
     --lpf playable/i9_playable.lpf --json "$out/mapped.json" \
     --textcfg "$out/routed.config" --report "$out/timing.json"
-ecppack --compress "$out/routed.config" "$out/lizard-i9-playable.bit"
-python3 -E playable/flash_image.py "$out/lizard-i9-playable.bit" \
+ecppack --compress "$out/routed.config" "$out/lizard-i9-playable-30mhz.bit"
+python3 -E playable/flash_image.py "$out/lizard-i9-playable-30mhz.bit" \
     "$out/game.bin" "$doom_src/doom1.wad" "$out/flash.bin"
 ```
 
-The 25 MHz and 125 MHz clock constraints must both pass. The video PLL
-constraint is derived from the PLL parameters.
+The 30 MHz CPU, 25 MHz pixel, and 125 MHz serializer clock constraints
+must all pass. nextpnr derives the CPU and serializer constraints from the
+PLL parameters. The physical input remains constrained at 25 MHz in the
+board LPF. The packaged seed-5 route reached 30.31 MHz on the CPU
+domain with +0.34 ns setup slack. The pixel and serializer domains reached
+63.93 MHz and 210.66 MHz, respectively. The design uses 35,810 of 43,848
+logic cells, 78 of 108 block RAMs, 16 DSPs, and two PLLs.
 
 ## First hardware bring-up
 

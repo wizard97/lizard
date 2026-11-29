@@ -1,11 +1,14 @@
-module i9_game_io (
+module i9_game_io #(
+    parameter integer CLOCK_MHZ = 25
+) (
     input wire clk, reset,
     input wire [7:0] buttons_n,
     output reg [7:0] buttons,
     output reg [47:0] microseconds
 );
     (* async_reg = "true" *) reg [7:0] button_meta, button_sync;
-    reg [4:0] us_divider;
+    localparam integer US_DIVIDER_BITS = $clog2(CLOCK_MHZ);
+    reg [US_DIVIDER_BITS-1:0] us_divider;
     reg [9:0] ms_divider;
     reg [6:0] history [0:7];
 
@@ -22,7 +25,7 @@ module i9_game_io (
         end else begin
             button_meta <= ~buttons_n;
             button_sync <= button_meta;
-            if (us_divider == 24) begin
+            if (us_divider == US_DIVIDER_BITS'(CLOCK_MHZ - 1)) begin
                 us_divider <= 0;
                 microseconds <= microseconds + 1'b1;
                 if (ms_divider == 999) begin

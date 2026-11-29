@@ -5,6 +5,7 @@ module i9_video (
     input wire [7:0] palette_addr,
     input wire [63:0] wdata,
     output wire busy,
+    input wire pixel_clk, pixel_reset,
     input wire serial_clk, video_reset,
     output wire [3:0] tmds
 );
@@ -13,7 +14,23 @@ module i9_video (
     reg [63:0] pixels [0:16383];
     reg [23:0] palette [0:511];
     reg published, front, visible_frame;
-    assign busy = published != front;
+    (* async_reg = "true" *) reg [1:0] publish_sync, front_sync;
+    assign busy = published != front_sync[1];
+
+    always @(posedge clk) begin
+        if (reset) begin
+            published <= 0;
+            front_sync <= 0;
+        end else begin
+            front_sync <= {front_sync[0], front};
+            if (!busy && present)
+                published <= !published;
+        end
+        if (!reset && !busy && pixels_we)
+            pixels[{!published, pixels_addr}] <= wdata;
+        if (!reset && !busy && palette_we)
+            palette[{!published, palette_addr}] <= wdata[23:0];
+    end
 
     // 640x480 raster at 25 MHz. The 320x200 image is doubled, with
     // 40 black lines above and below.
@@ -27,12 +44,7 @@ module i9_video (
     reg [23:0] rgb;
     reg [3:0] control0, control1, control2, control3;
 
-    always @(posedge clk) begin
-        if (!reset && !busy && pixels_we)
-            pixels[{!published, pixels_addr}] <= wdata;
-        if (!reset && !busy && palette_we)
-            palette[{!published, palette_addr}] <= wdata[23:0];
-
+    always @(posedge pixel_clk) begin
         // Pipeline the raster address, EBR read, palette lookup, and
         // control flags so only serialized bits run on the fast clock.
         read_address <= pixel_address;
@@ -40,28 +52,27 @@ module i9_video (
         pixel_lane <= read_address[2:0];
         palette_index <= pixel_word[{pixel_lane, 3'b0} +: 8];
         rgb <= palette[{front, palette_index}];
-        if (reset) begin
+        if (pixel_reset) begin
             x <= 0;
             y <= 0;
             row_start <= 0;
             front <= 0;
-            published <= 0;
+            publish_sync <= 0;
             visible_frame <= 0;
             control0 <= 4'b0011;
             control1 <= 4'b0011;
             control2 <= 4'b0011;
             control3 <= 4'b0011;
         end else begin
-            if (!busy && present)
-                published <= !published;
+            publish_sync <= {publish_sync[0], published};
             control0 <= {x < 640 && y < 480,
                          visible_frame && x < 640 && y >= 40 && y < 440,
                          !(y >= 490 && y < 492), !(x >= 656 && x < 752)};
             control1 <= control0;
             control2 <= control1;
             control3 <= control2;
-            if (x == 0 && y == 480 && busy) begin
-                front <= published;
+            if (x == 0 && y == 480 && publish_sync[1] != front) begin
+                front <= publish_sync[1];
                 visible_frame <= 1;
             end
             if (x == 799) begin
@@ -81,19 +92,19 @@ module i9_video (
     assign symbols[3] = 10'b0000011111;
     for (genvar lane = 0; lane < 3; lane = lane + 1) begin : encoders
         i9_tmds encoder (
-            .clk(clk), .reset(reset),
+            .clk(pixel_clk), .reset(pixel_reset),
             .active(control3[3]), .control(lane == 0 ? control3[1:0] : 2'b0),
             .data(control3[2] ? rgb[8*lane +: 8] : 8'b0), .symbol(symbols[lane])
         );
     end
 
-    // The PLL locks serial_clk to exactly five times clk. Qualify an
+    // The PLL locks serial_clk to exactly five times pixel_clk. Qualify an
     // initial symbol boundary with two synchronizer stages, then keep
     // that phase by counting five fast clocks per symbol. The parallel
     // bus has settled for at least two fast clocks before it is sampled.
     reg pixel_toggle;
-    always @(posedge clk)
-        if (reset)
+    always @(posedge pixel_clk)
+        if (pixel_reset)
             pixel_toggle <= 0;
         else
             pixel_toggle <= !pixel_toggle;

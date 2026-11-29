@@ -1,4 +1,4 @@
-// M12L64322A, 25 MHz, sequential burst of two 32-bit words, CAS latency 2.
+// M12L64322A, 25–30 MHz, sequential burst of two 32-bit words, CAS latency 2.
 // The board ties DQM low. Partial writes merge the bytes of a preceding read.
 module i9_sdram #(
     parameter integer STARTUP_CYCLES = 5250,

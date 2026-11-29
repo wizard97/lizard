@@ -34,7 +34,7 @@ public:
         const auto bank = top.dram_bank;
         const auto address = top.dram_addr;
         if (initialized)
-            assert(cycle - last_refresh < 391);
+            assert(cycle - last_refresh < 468); // 15.6 us at 30 MHz
         if (read_at && (cycle == read_at || cycle == read_at + 1)) {
             assert(command == 7 && !top.sim_dram_oe);
             top.sim_dram_in = words.at(read_index + (cycle - read_at));
@@ -61,6 +61,8 @@ public:
             ++refreshes;
             break;
         case 2:
+            if (!refreshes)
+                assert(cycle >= 6000 && (address & 0x400));
             for (unsigned b = 0; b < row.size(); ++b) {
                 if (b == bank || (address & 0x400)) {
                     assert(row[b] < 0 || (cycle - activated_at[b] >= 2 &&
@@ -232,16 +234,40 @@ int main(int argc, char **argv)
     bool have_position = false;
     uint64_t first_position = 0;
     unsigned guest_frames = 0;
-    uint64_t prior_frame = 0, measured_cycles = 0;
+    uint64_t prior_frame = 0, measured_cycles = 0, last_timer = 0;
     top.buttons_n = 255;
-    top.clk = top.sim_serial_clk = 0;
+    top.clk = top.sim_sys_clk = top.sim_serial_clk = 0;
     top.eval();
 
-    for (uint64_t cycle = 0; cycle < 150000000; ++cycle) {
+    // Common timebase of 1/1500 MHz. The 30 MHz CPU, 25 MHz pixels and
+    // 125 MHz DDR serializer have half-periods of 25, 30 and 6 ticks.
+    uint64_t pixel_edge = 0, serial_edge = 0;
+    bool serialize = false;
+    const auto video_until = [&](uint64_t end) {
+        while (pixel_edge < end || (serialize && serial_edge < end)) {
+            const bool pixel = pixel_edge < end && (!serialize || pixel_edge <= serial_edge);
+            const bool serial = serialize && serial_edge < end && serial_edge <= pixel_edge;
+            if (pixel) {
+                top.clk = (pixel_edge / 30) % 2 == 0;
+                pixel_edge += 30;
+            }
+            if (serial) {
+                top.sim_serial_clk = (serial_edge / 6) % 2 == 0;
+                serial_edge += 6;
+            }
+            top.eval();
+            if (serial)
+                video.edge(top.tmds);
+        }
+    };
+
+    for (uint64_t cycle = 0; cycle < 200000000; ++cycle) {
+        const uint64_t tick = cycle * 50;
+        video_until(tick);
         const bool spi_mosi = top.flash_mosi;
         const bool debug_call = top.sim_debug_call;
         const uint64_t debug = top.sim_debug;
-        top.clk = 1;
+        top.sim_sys_clk = 1;
         top.eval();
         spi.step(top, spi_mosi);
         if (top.sim_booted && !booted) {
@@ -249,6 +275,11 @@ int main(int argc, char **argv)
             assert(ram.loaded(spi.image) && spi.read_count == 65536);
             std::printf("SPI boot copied and verified 512 KiB at cycle %llu\n",
                         static_cast<unsigned long long>(cycle));
+        }
+        if (cycle % 30000 == 0 && booted) {
+            if (last_timer)
+                assert(top.sim_microseconds - last_timer == 1000);
+            last_timer = top.sim_microseconds;
         }
         if (debug_call) {
             const uint8_t marker = debug >> 56;
@@ -263,10 +294,13 @@ int main(int argc, char **argv)
                 if (guest_frames > 1)
                     measured_cycles += cycle - prior_frame;
                 prior_frame = cycle;
-                if (guest_frames == 1)
+                if (guest_frames == 1) {
                     top.buttons_n = 254;
-                else if (guest_frames == 4)
+                    serialize = true;
+                    serial_edge = (tick + 5) / 6 * 6;
+                } else if (guest_frames == 4) {
                     top.buttons_n = 255;
+                }
             } else if (marker == 0x22) {
                 if (debug & 1) held = true;
                 if (!(debug & 1) && held) released = true;
@@ -288,29 +322,15 @@ int main(int argc, char **argv)
                 return 1;
             }
         }
-        // Keep the video PLL model idle before game init. Once framebuffer
-        // publication begins, generate each 125 MHz DDR edge for each 25 MHz cycle.
-        const bool raster = guest_frames != 0;
-        for (unsigned phase = 0; phase < 5; ++phase) {
-            if (phase == 2) {
-                top.clk = 0;
-                top.eval();
-                assert(top.dram_clk);
-                ram.edge(top, cycle);
-            }
-            if (raster) {
-                top.sim_serial_clk = 1;
-                top.eval();
-                video.edge(top.tmds);
-                top.sim_serial_clk = 0;
-                top.eval();
-                video.edge(top.tmds);
-            }
-        }
+        video_until(tick + 25);
+        top.sim_sys_clk = 0;
+        top.eval();
+        assert(top.dram_clk);
+        ram.edge(top, cycle);
         if (guest_frames >= 6 && held && moved && released && video.frames >= 5 && video.different_hash) {
-            std::printf("PASS: %u guest frames, %.2f FPS at 25 MHz after first frame, "
+            std::printf("PASS: %u guest frames, %.2f FPS at 30 MHz after first frame, "
                         "%u SDRAM refreshes, %u reads, %u writes, %u SPI transactions\n",
-                        guest_frames, 25000000.0 * (guest_frames - 1) / measured_cycles,
+                        guest_frames, 30000000.0 * (guest_frames - 1) / measured_cycles,
                         ram.refreshes, ram.reads, ram.writes, spi.read_count);
             return 0;
         }

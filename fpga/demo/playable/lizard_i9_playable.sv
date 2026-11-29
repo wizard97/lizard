@@ -11,43 +11,64 @@ module lizard_i9_playable (
     input wire flash_miso,
     output wire [3:0] tmds
 `ifdef I9_SIM
-    , input wire sim_serial_clk,
+    , input wire sim_sys_clk, sim_serial_clk,
     output wire sim_flash_sck, sim_booted, sim_debug_call,
     output wire [63:0] sim_debug,
+    output wire [47:0] sim_microseconds,
     input wire [31:0] sim_dram_in,
     output wire [31:0] sim_dram_out,
     output wire sim_dram_oe
 `endif
 );
-    wire serial_clk, pll_lock;
+    wire sys_clk, sys_lock, serial_clk, video_lock;
 `ifdef I9_SIM
+    assign sys_clk = sim_sys_clk;
     assign serial_clk = sim_serial_clk;
-    assign pll_lock = 1;
+    assign sys_lock = 1;
+    assign video_lock = 1;
 `else
-    i9_video_pll video_pll (.ref_clk(clk), .serial_clk(serial_clk), .locked(pll_lock));
+    i9_pll_30 core_pll (.ref_clk(clk), .feedback_out(), .sys_clk(sys_clk), .locked(sys_lock));
+    i9_video_pll video_pll (.ref_clk(clk), .serial_clk(serial_clk), .locked(video_lock));
 `endif
 
+    (* async_reg = "true" *) reg [1:0] sys_running = 0;
+    always @(posedge sys_clk or negedge sys_lock)
+        if (!sys_lock)
+            sys_running <= 0;
+        else
+            sys_running <= {sys_running[0], 1'b1};
+
     reg [3:0] startup = 0;
-    wire reset = !(&startup);
-    always @(posedge clk)
-        if (reset)
+    wire reset = !sys_running[1] || !(&startup);
+    always @(posedge sys_clk)
+        if (!sys_running[1])
+            startup <= 0;
+        else if (reset)
             startup <= startup + 1'b1;
 
+    (* async_reg = "true" *) reg [1:0] pixels_running = 0;
+    always @(posedge clk or posedge reset)
+        if (reset)
+            pixels_running <= 0;
+        else
+            pixels_running <= {pixels_running[0], 1'b1};
+    wire pixel_reset = !pixels_running[1];
+    wire serializer_enable = video_lock && !pixel_reset;
     (* async_reg = "true" *) reg [1:0] video_running = 0;
-    always @(posedge serial_clk or negedge pll_lock)
-        if (!pll_lock)
+    always @(posedge serial_clk or negedge serializer_enable)
+        if (!serializer_enable)
             video_running <= 0;
         else
-            video_running <= {video_running[0], !reset};
+            video_running <= {video_running[0], 1'b1};
 
     ODDRX1F forward_dram_clk (
-        .SCLK(clk), .RST(1'b0), .D0(1'b0), .D1(1'b1), .Q(dram_clk)
+        .SCLK(sys_clk), .RST(1'b0), .D0(1'b0), .D1(1'b1), .Q(dram_clk)
     );
 
     wire booted, debug_call;
     wire [63:0] debug_value;
     reg active;
-    always @(posedge clk)
+    always @(posedge sys_clk)
         if (reset)
             active <= 0;
         else if (debug_call) begin
@@ -62,7 +83,7 @@ module lizard_i9_playable (
     wire [135:0] request0, request1;
     wire [75:0] response;
     lizard_cached #(.DATA_PIPE(2'b01), .DCACHE_INDEX_BITS(9)) core (
-        .clk(clk), .reset(!booted),
+        .clk(sys_clk), .reset(!booted),
         .mb_send_0_call(request_call[0]), .mb_send_0_rdy(request_ready[0]),
         .mb_send_0_msg(request0),
         .mb_recv_0_call(response_call[0]), .mb_recv_0_rdy(response_ready[0]),
@@ -95,7 +116,7 @@ module lizard_i9_playable (
     wire [12:0] pixels_addr;
 
     i9_game_bus bus (
-        .clk(clk), .reset(reset), .booted(booted),
+        .clk(sys_clk), .reset(reset), .booted(booted),
         .request_call(request_call), .request_ready(request_ready),
         .request0(request0), .request1(request1), .response_call(response_call),
         .response_ready(response_ready), .response(response),
@@ -118,8 +139,8 @@ module lizard_i9_playable (
     assign dram_dq = dram_dq_oe ? dram_dq_out : 32'bz;
     assign dram_dq_in = dram_dq;
 `endif
-    i9_sdram memory (
-        .clk(clk), .reset(reset), .valid(ram_valid), .write(ram_write),
+    i9_sdram #(.STARTUP_CYCLES(6300), .REFRESH_CYCLES(360)) memory (
+        .clk(sys_clk), .reset(reset), .valid(ram_valid), .write(ram_write),
         .addr(ram_addr), .mask(ram_mask), .wdata(ram_wdata), .ready(ram_ready),
         .done(ram_done), .rdata(ram_rdata), .command(dram_command),
         .bank(dram_bank), .address(dram_addr), .dq_oe(dram_dq_oe),
@@ -127,7 +148,7 @@ module lizard_i9_playable (
     );
 
     i9_spi_read flash (
-        .clk(clk), .reset(reset), .valid(flash_valid), .addr(flash_addr),
+        .clk(sys_clk), .reset(reset), .valid(flash_valid), .addr(flash_addr),
         .ready(flash_ready), .done(flash_done), .data(flash_data),
         .cs_n(flash_cs_n), .sck(flash_sck), .mosi(flash_mosi), .miso(flash_miso)
     );
@@ -135,19 +156,21 @@ module lizard_i9_playable (
     assign sim_flash_sck = flash_sck;
     assign sim_booted = booted;
     assign sim_debug = debug_value;
+    assign sim_microseconds = microseconds;
     assign sim_debug_call = debug_call;
 `else
     USRMCLK flash_clock (.USRMCLKI(flash_sck), .USRMCLKTS(1'b0));
 `endif
 
-    i9_game_io gpio (
-        .clk(clk), .reset(reset), .buttons_n(buttons_n),
+    i9_game_io #(.CLOCK_MHZ(30)) gpio (
+        .clk(sys_clk), .reset(reset), .buttons_n(buttons_n),
         .buttons(buttons), .microseconds(microseconds)
     );
     i9_video video (
-        .clk(clk), .reset(reset), .pixels_we(pixels_we), .palette_we(palette_we),
+        .clk(sys_clk), .reset(reset), .pixels_we(pixels_we), .palette_we(palette_we),
         .present(present), .pixels_addr(pixels_addr), .palette_addr(palette_addr),
-        .wdata(video_wdata), .busy(video_busy), .serial_clk(serial_clk),
+        .wdata(video_wdata), .busy(video_busy), .pixel_clk(clk), .pixel_reset(pixel_reset),
+        .serial_clk(serial_clk),
         .video_reset(!video_running[1]), .tmds(tmds)
     );
 endmodule
