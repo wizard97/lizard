@@ -126,7 +126,7 @@ def AddrSizePair(addr_len, size_len):
 
 class MemoryFlowManager(Model):
 
-  def __init__(s, interface, MemMsg, store_credits=0):
+  def __init__(s, interface, MemMsg, store_credits=0, seq_nbits=0):
     UseInterface(s, interface)
 
     s.require(
@@ -179,6 +179,17 @@ class MemoryFlowManager(Model):
     s.connect_m(s.memory_arbiter.store_acks_outstanding,
                 s.store_acks_outstanding)
 
+    if seq_nbits:
+      s.rob_head = InPort(seq_nbits)
+      s.address_seq = InPort(seq_nbits)
+      s.store_seq = [Wire(seq_nbits) for _ in range(s.interface.nslots)]
+      s.older_store = [Wire(1) for _ in range(s.interface.nslots)]
+      s.access_wrapped = Wire(1)
+
+      @s.combinational
+      def access_age():
+        s.access_wrapped.v = s.address_seq < s.rob_head
+
     s.overlapped_and_live = [Wire(1) for _ in range(s.interface.nslots)]
     # PYMTL_BROKEN for some reason reduce_or verilates, but then the C++ fails to compile
     s.or_ = Or(LogicOperatorInterface(s.interface.nslots))
@@ -192,11 +203,31 @@ class MemoryFlowManager(Model):
 
       s.connect(s.or_.op_in_[i], s.overlapped_and_live[i])
 
-      @s.combinational
-      def check_overlapped(i=i):
-        s.overlapped_and_live[i].v = not s.overlap_checkers[
-            i].check_disjoint and s.store_pending_live_mask[
-                i] and s.address_valid_table.dump_out[i]
+      if seq_nbits:
+        @s.tick_rtl
+        def record_store_age(i=i):
+          if s.enter_store_address_call and s.enter_store_address_id_ == i:
+            s.store_seq[i].n = s.address_seq
+
+        @s.combinational
+        def check_age(i=i):
+          # Compare live ROB entries in program order, accounting for wrap.
+          s.older_store[i].v = ((s.store_seq[i] < s.address_seq) ^
+                                (s.store_seq[i] < s.rob_head) ^
+                                s.access_wrapped)
+
+        @s.combinational
+        def check_overlapped(i=i):
+          s.overlapped_and_live[i].v = not s.overlap_checkers[
+              i].check_disjoint and s.store_pending_live_mask[
+                  i] and s.address_valid_table.dump_out[i] and s.older_store[i]
+      else:
+
+        @s.combinational
+        def check_overlapped(i=i):
+          s.overlapped_and_live[i].v = not s.overlap_checkers[
+              i].check_disjoint and s.store_pending_live_mask[
+                  i] and s.address_valid_table.dump_out[i]
 
     s.connect(s.store_pending_pending, s.or_.op_out)
 

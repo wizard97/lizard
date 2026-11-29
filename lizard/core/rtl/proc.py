@@ -133,8 +133,15 @@ class Proc(Model):
     # Memory flow
     s.mflow_interface = MemoryFlowManagerInterface(XLEN, MEM_MAX_SIZE,
                                                    STORE_QUEUE_SIZE)
-    s.mflow = MemoryFlowManager(s.mflow_interface, MemMsg,
-                                STORE_CREDITS if NATIVE_CORE else 0)
+    prioritize_store_addresses = (
+        NATIVE_CORE and COMPACT_ISSUE and PRIORITIZE_STORE_ADDRESSES)
+    if prioritize_store_addresses:
+      s.mflow = MemoryFlowManager(s.mflow_interface, MemMsg, STORE_CREDITS,
+                                  seq_nbits=INST_IDX_NBITS)
+      s.connect(s.mflow.rob_head, s.cflow.get_head_seq)
+    else:
+      s.mflow = MemoryFlowManager(s.mflow_interface, MemMsg,
+                                  STORE_CREDITS if NATIVE_CORE else 0)
     if NATIVE_CORE:
       s.core_turnover = InPort(1)
       s.live_loads = OutPort(3)
@@ -311,7 +318,12 @@ class Proc(Model):
     ### Loads and AGU
     s.mem_interface = MemInterface()
     if NATIVE_CORE:
-      s.mem = TaggedMem(s.mem_interface, LOAD_SLOTS, ADDRESS_PIPE)
+      if prioritize_store_addresses:
+        s.mem = TaggedMem(s.mem_interface, LOAD_SLOTS, ADDRESS_PIPE,
+                          prioritize_store_addresses=True)
+        s.connect(s.mflow.address_seq, s.mem.address_seq)
+      else:
+        s.mem = TaggedMem(s.mem_interface, LOAD_SLOTS, ADDRESS_PIPE)
       s.connect(s.mflow.send_load_tag, s.mem.send_tag)
       s.connect(s.mem.recv_tag, s.mflow.recv_load_tag)
       s.connect(s.mem.core_turnover, s.core_turnover)

@@ -138,8 +138,12 @@ class Issue(Model):
     queue_interface = IssueQueueInterface(
         SlotType(), s.interface.KillArgType, num_updated, ordered=True)
     if NATIVE_CORE and COMPACT_ISSUE:
-      s.iq = CompactIssueQueue(queue_interface, num_slots,
-                               set_ordered is IssueOutOfOrder, LATE_ISSUE_KILL)
+      if PRIORITIZE_STORE_ADDRESSES and set_ordered is IssueOrderedStores:
+        s.iq = CompactIssueQueue(queue_interface, num_slots, False,
+                                 LATE_ISSUE_KILL, prioritize_ordered=True)
+      else:
+        s.iq = CompactIssueQueue(queue_interface, num_slots,
+                                 set_ordered is IssueOutOfOrder, LATE_ISSUE_KILL)
     else:
       s.iq = CompactingIssueQueue(queue_interface, make_kill, num_slots,
                                   bypass_ready)

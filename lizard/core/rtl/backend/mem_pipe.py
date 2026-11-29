@@ -448,7 +448,8 @@ def Mem(interface):
 
 class TaggedMem(Model):
 
-  def __init__(s, interface, slots, address_pipe=False):
+  def __init__(s, interface, slots, address_pipe=False,
+               prioritize_store_addresses=False):
     UseInterface(s, interface)
     s.require(*mem_request_methods())
     s.require(
@@ -468,6 +469,9 @@ class TaggedMem(Model):
     s.issue_rdy = Wire(1)
     s.issue_take = Wire(1)
     s.connect(s.request.process_in_, s.issue_msg)
+    if prioritize_store_addresses:
+      s.address_seq = OutPort(INST_IDX_NBITS)
+      s.connect(s.address_seq, s.issue_msg.hdr_seq)
     s.connect(s.format.recv_load_data, s.recv_load_data)
     s.connect(s.format.recv_load_rdy, 1)
     s.connect(s.format.process_call, 0)

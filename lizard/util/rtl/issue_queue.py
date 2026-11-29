@@ -461,7 +461,8 @@ class CompactingIssueQueue(Model):
 
 class CompactIssueQueue(Model):
 
-  def __init__(s, interface, num_slots, registered_credit, late_kill=False):
+  def __init__(s, interface, num_slots, registered_credit, late_kill=False,
+               prioritize_ordered=False):
     UseInterface(s, interface)
     last = num_slots - 1
     notifications = s.interface.NumNotify
@@ -482,6 +483,14 @@ class CompactIssueQueue(Model):
     s.selected = [Wire(s.interface.SlotType) for _ in range(num_slots)]
     s.ready = Wire(num_slots)
     s.ordered = Wire(num_slots)
+    if prioritize_ordered:
+      s.ready_ordered = Wire(num_slots)
+      s.ready_load = Wire(num_slots)
+      s.ordered_grant = Wire(num_slots)
+      s.crossed_load = Wire(num_slots)
+      s.crossed = [Wire(1) for _ in range(num_slots)]
+      s.next_crossed = [Wire(1) for _ in range(num_slots + 1)]
+      s.connect(s.next_crossed[num_slots], 0)
     s.occupied = [Wire(1) for _ in range(num_slots)]
     s.killed = [Wire(1) for _ in range(num_slots)]
     s.shift_in = [Wire(1) for _ in range(num_slots)]
@@ -544,7 +553,54 @@ class CompactIssueQueue(Model):
         s.next_payload[i].v = s.slot[j] if s.shift_in[i] else s.slot[i]
         s.issue[i].v = s.grant[i] and s.remove_call
 
-      if i == 0:
+      if prioritize_ordered:
+        # A store address may overtake older loads. Until those loads issue,
+        # don't let a younger load get stuck in dispatch on that store.
+        @s.combinational
+        def classify(i=i):
+          s.ready_ordered[i].v = s.ordered[i] and s.ready[i]
+          s.crossed_load[i].v = s.resident[i] and s.crossed[i]
+
+        if i == 0:
+          s.connect_wire(s.ordered_grant[0], s.ready_ordered[0])
+
+          @s.combinational
+          def first_grant():
+            s.ready_load[0].v = s.ready[0] and not s.ordered[0]
+            s.grant[0].v = s.ordered_grant[0] or (
+                s.ready_load[0] and s.ready_ordered == 0)
+        else:
+          @s.combinational
+          def priority_grant(i=i):
+            s.ordered_grant[i].v = (
+                s.ready_ordered[i] and s.ready_ordered[:i] == 0)
+            s.ready_load[i].v = (
+                s.ready[i] and not s.ordered[i] and
+                (s.resident[:i] & s.ordered[:i]) == 0 and
+                s.crossed_load[:i] == 0)
+            s.grant[i].v = s.ordered_grant[i] or (
+                s.ready_ordered == 0 and s.ready_load[i] and
+                s.ready_load[:i] == 0)
+
+        if i < last:
+          @s.combinational
+          def note_overtake(i=i):
+            s.next_crossed[i].v = (
+                s.crossed[i] or
+                (not s.ordered[i] and s.remove_call and
+                 s.ordered_grant[i + 1:] != 0))
+        else:
+          s.connect_wire(s.next_crossed[i], s.crossed[i])
+
+        @s.tick_rtl
+        def move_overtake(i=i, j=i + 1):
+          if s.reset:
+            s.crossed[i].n = 0
+          elif s.shift_in[i]:
+            s.crossed[i].n = s.next_crossed[j]
+          else:
+            s.crossed[i].n = s.next_crossed[i]
+      elif i == 0:
         s.connect_wire(s.grant[0], s.ready[0])
       else:
 
