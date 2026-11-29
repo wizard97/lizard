@@ -1,4 +1,6 @@
-module lizard_i9_playable (
+module lizard_i9_playable #(
+    parameter integer DIRECTION_INDEX_BITS = 8
+) (
     input wire clk,
     input wire [7:0] buttons_n,
     output wire led_n,
@@ -16,6 +18,7 @@ module lizard_i9_playable (
     output wire [63:0] sim_debug,
     output wire [47:0] sim_microseconds,
     output wire [6:0] sim_profile,
+    output wire [3:0] sim_branch_event,
     output wire sim_frame_present, sim_frame_dma, sim_data_fence,
     input wire [31:0] sim_dram_in,
     output wire [31:0] sim_dram_out,
@@ -85,7 +88,8 @@ module lizard_i9_playable (
     wire [135:0] request0, request1;
     wire [75:0] response;
     wire instruction_wait, data_wait, retired, data_fence;
-    lizard_cached #(.DATA_PIPE(2'b01), .DCACHE_INDEX_BITS(11)) core (
+    lizard_cached #(.DATA_PIPE(2'b01), .DCACHE_INDEX_BITS(11),
+                    .DIRECTION_INDEX_BITS(DIRECTION_INDEX_BITS)) core (
         .clk(sys_clk), .reset(!booted),
         .mb_send_0_call(request_call[0]), .mb_send_0_rdy(request_ready[0]),
         .mb_send_0_msg(request0),
@@ -167,6 +171,11 @@ module lizard_i9_playable (
                           bus_active && bus.addr[31:28] == 1,
                           ram_active && bus.data_port, ram_active && !bus.data_port,
                           data_wait, instruction_wait, retired};
+    wire branch_resolved = core.cpu.branch$btb_write_call;
+    wire conditional_resolved = branch_resolved && core.cpu.branch_conditional;
+    wire branch_missed = branch_resolved && core.cpu.cflow.branch_redirect_;
+    assign sim_branch_event = {conditional_resolved && branch_missed, conditional_resolved,
+                               branch_missed, branch_resolved};
     assign sim_frame_present = present;
     assign sim_frame_dma = bus_active && bus.addr == 64'h20000018 && !bus.response_ready[1];
     assign sim_data_fence = data_fence;

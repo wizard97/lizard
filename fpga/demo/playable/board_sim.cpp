@@ -247,6 +247,7 @@ int main(int argc, char **argv)
     uint64_t dma_cycles = 0, fence_cycles = 0;
     uint64_t completed_dma_cycles = 0, completed_fence_cycles = 0;
     std::array<unsigned, 7> profile = {}, stalled = {};
+    std::array<uint64_t, 4> branches = {}, published_branches = {};
     unsigned prior_reads = 0, prior_writes = 0, prior_spi = 0;
     top.buttons_n = 255;
     top.clk = top.sim_sys_clk = top.sim_serial_clk = 0;
@@ -283,10 +284,13 @@ int main(int argc, char **argv)
             last_present = cycle;
             completed_dma_cycles = dma_cycles;
             completed_fence_cycles = fence_cycles;
+            published_branches = branches;
         }
         if (presented_frames) {
             dma_cycles += top.sim_frame_dma;
             fence_cycles += top.sim_data_fence;
+            for (unsigned i = 0; i < branches.size(); ++i)
+                branches[i] += (top.sim_branch_event >> i) & 1;
         }
         if (guest_frames) {
             const auto events = top.sim_profile;
@@ -388,6 +392,11 @@ int main(int argc, char **argv)
                         30000000.0 * (presented_frames - 1) / present_cycles,
                         (unsigned long long)completed_dma_cycles,
                         (unsigned long long)completed_fence_cycles);
+            std::printf("BRANCHES resolved=%llu misses=%llu conditional=%llu conditional_misses=%llu\n",
+                        (unsigned long long)published_branches[0],
+                        (unsigned long long)published_branches[1],
+                        (unsigned long long)published_branches[2],
+                        (unsigned long long)published_branches[3]);
             std::printf("PASS: %u guest frames, %.2f FPS at 30 MHz after first frame, "
                         "%u SDRAM refreshes, %u reads, %u writes, %u SPI transactions\n",
                         guest_frames, 30000000.0 * (guest_frames - 1) / measured_cycles,

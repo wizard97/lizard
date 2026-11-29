@@ -4,7 +4,8 @@ module lizard_cached #(
     parameter [1:0] DATA_PIPE = 2'b00,
     parameter bit ADDRESS_PIPE = 0,
     parameter integer DCACHE_INDEX_BITS = 8,
-    parameter bit STORE_ACK_PIPE = 0
+    parameter bit STORE_ACK_PIPE = 0,
+    parameter integer DIRECTION_INDEX_BITS = 0
 ) (
     input wire clk,
     input wire reset,
@@ -67,7 +68,8 @@ module lizard_cached #(
     wire core_turnover = 1'b1;
 `endif
 
-    proc #(.BTB_INDEX_BITS(BTB_INDEX_BITS), .ADDRESS_PIPE(ADDRESS_PIPE)) cpu (
+    proc #(.BTB_INDEX_BITS(BTB_INDEX_BITS), .ADDRESS_PIPE(ADDRESS_PIPE),
+           .DIRECTION_INDEX_BITS(DIRECTION_INDEX_BITS)) cpu (
         .clk(clk), .reset(reset),
         .db_recv_call(db_recv_call), .db_recv_msg(db_recv_msg), .db_recv_rdy(db_recv_rdy),
         .db_send_call(db_send_call), .db_send_msg(db_send_msg), .db_send_rdy(db_send_rdy),
