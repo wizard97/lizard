@@ -6,7 +6,11 @@
 
 enum { WAD_BYTES = 4196020, FRAME_BYTES = SCREENWIDTH * SCREENHEIGHT };
 static const uintptr_t wad_base = 0x10000000;
+#if defined(I9_PLAYABLE)
+#include "i9_controls.h"
+#else
 static unsigned fake_tics;
+#endif
 
 #if defined(HOST_REFERENCE)
 #include <stdio.h>
@@ -31,7 +35,16 @@ static void marker(unsigned tag, uint64_t payload)
 }
 #else
 extern unsigned char __heap_start[], __heap_end[];
+#if defined(I9_PLAYABLE)
+struct heap_block {
+    size_t size;
+    struct heap_block *next;
+};
+static struct heap_block *free_blocks;
+static uintptr_t heap_end_used;
+#else
 static uintptr_t next_alloc;
+#endif
 
 static void marker(unsigned tag, uint64_t payload)
 {
@@ -61,6 +74,34 @@ static void *allocate(int bytes)
 {
 #if defined(HOST_REFERENCE)
     return malloc((size_t)bytes);
+#elif defined(I9_PLAYABLE)
+    if (bytes < 0)
+        terminate(2);
+    const size_t size = ((size_t)(bytes ? bytes : 1) + 15) & ~(size_t)15;
+    struct heap_block **link = &free_blocks;
+    while (*link && (*link)->size < size)
+        link = &(*link)->next;
+    struct heap_block *block = *link;
+    if (block) {
+        if (block->size - size >= sizeof(*block) + 16) {
+            struct heap_block *tail = (void *)((unsigned char *)(block + 1) + size);
+            tail->size = block->size - size - sizeof(*block);
+            tail->next = block->next;
+            *link = tail;
+            block->size = size;
+        } else {
+            *link = block->next;
+        }
+    } else {
+        if (!heap_end_used)
+            heap_end_used = (uintptr_t)__heap_start;
+        if (size + sizeof(*block) > (uintptr_t)__heap_end - heap_end_used)
+            terminate(2);
+        block = (void *)heap_end_used;
+        block->size = size;
+        heap_end_used += sizeof(*block) + size;
+    }
+    return block + 1;
 #else
     if (!next_alloc)
         next_alloc = (uintptr_t)__heap_start;
@@ -76,6 +117,27 @@ static void release(void *ptr)
 {
 #if defined(HOST_REFERENCE)
     free(ptr);
+#elif defined(I9_PLAYABLE)
+    if (!ptr)
+        return;
+    struct heap_block *block = (struct heap_block *)ptr - 1;
+    struct heap_block *previous = NULL;
+    struct heap_block **link = &free_blocks;
+    while (*link && (uintptr_t)*link < (uintptr_t)block) {
+        previous = *link;
+        link = &previous->next;
+    }
+    block->next = *link;
+    *link = block;
+    if (block->next == (void *)((unsigned char *)(block + 1) + block->size)) {
+        block->size += sizeof(*block) + block->next->size;
+        block->next = block->next->next;
+    }
+    if (previous &&
+        (void *)block == (unsigned char *)(previous + 1) + previous->size) {
+        previous->size += sizeof(*block) + block->size;
+        previous->next = block->next;
+    }
 #else
     /* Doom's zone manages level allocations. This bump heap backs the
        short-lived benchmark, including the zone's one large allocation. */
@@ -196,8 +258,14 @@ static int wad_eof(void *handle)
 
 static void game_time(int *seconds, int *useconds)
 {
+#if defined(I9_PLAYABLE)
+    const uint64_t elapsed = I9_MICROSECONDS;
+    *seconds = 1 + elapsed / 1000000;
+    *useconds = elapsed % 1000000;
+#else
     *seconds = 1 + fake_tics / 35;
     *useconds = ((fake_tics % 35) * 1000000 + 34) / 35;
+#endif
 }
 
 static char *get_environment(const char *variable)
@@ -206,12 +274,8 @@ static char *get_environment(const char *variable)
     return doom_strcmp(variable, "HOME") ? NULL : root;
 }
 
-static int run(unsigned total_frames)
+static void init_game(int argc, char **arguments)
 {
-    char *arguments[] = {
-        "doom", "-iwad", "doom1.wad", "-nosound", "-nomusic", "-nosfx",
-        NULL,
-    };
     mb_used = 6;
     doom_set_print(console);
     doom_set_malloc(allocate, release);
@@ -220,7 +284,73 @@ static int run(unsigned total_frames)
     doom_set_gettime(game_time);
     doom_set_exit(terminate);
     doom_set_getenv(get_environment);
-    doom_init(6, arguments, 0);
+#if defined(I9_PLAYABLE)
+    doom_init(argc, arguments, DOOM_FLAG_HIDE_MOUSE_OPTIONS |
+                              DOOM_FLAG_HIDE_SOUND_OPTIONS | DOOM_FLAG_HIDE_MUSIC_OPTIONS);
+#else
+    doom_init(argc, arguments, 0);
+#endif
+}
+
+#if defined(I9_PLAYABLE)
+int main(void)
+{
+    char *arguments[] = {
+        "doom", "-iwad", "doom1.wad", "-nosound", "-nomusic", "-nosfx",
+        "-warp", "1", "1", NULL,
+    };
+    init_game((int)(sizeof(arguments) / sizeof(arguments[0])) - 1, arguments);
+    wipegamestate = GS_LEVEL;
+    marker(0x11, 0);
+    unsigned previous_buttons = 0;
+    unsigned frame = 0;
+    for (;;) {
+        const unsigned buttons = I9_BUTTONS;
+        const unsigned changed = buttons ^ previous_buttons;
+        for (unsigned bit = 0; bit < I9_BUTTON_COUNT; ++bit) {
+            if (changed & (1u << bit)) {
+                if (buttons & (1u << bit))
+                    doom_key_down(i9_button_keys[bit]);
+                else
+                    doom_key_up(i9_button_keys[bit]);
+            }
+        }
+        if (changed)
+            marker(0x22, buttons);
+        previous_buttons = buttons;
+        doom_force_update();
+        const mobj_t *player = players[consoleplayer].mo;
+        if (player && gamestate == GS_LEVEL) {
+            const uint64_t x = (uint32_t)(player->x >> FRACBITS) & 0x0fffffff;
+            const uint64_t y = (uint32_t)(player->y >> FRACBITS) & 0x0fffffff;
+            marker(0x23, (x << 28) | y);
+        }
+        while (I9_PRESENT)
+            ;
+        const unsigned char *framebuffer = __builtin_assume_aligned(screens[0], 8);
+        for (unsigned word = 0; word < FRAME_BYTES / 8; ++word) {
+            uint64_t pixels;
+            __builtin_memcpy(&pixels, framebuffer + 8 * word, sizeof(pixels));
+            I9_PIXELS[word] = pixels;
+        }
+        for (unsigned index = 0; index < 256; ++index) {
+            const unsigned char *color = &screen_palette[3 * index];
+            I9_PALETTE[index] = ((uint32_t)color[0] << 16) |
+                                ((uint32_t)color[1] << 8) | color[2];
+        }
+        I9_PRESENT = 1;
+        marker(0x21, ((uint64_t)frame++ << 32) |
+                     ((uintptr_t)framebuffer & UINT32_MAX));
+    }
+}
+#else
+static int run(unsigned total_frames)
+{
+    char *arguments[] = {
+        "doom", "-iwad", "doom1.wad", "-nosound", "-nomusic", "-nosfx",
+        NULL,
+    };
+    init_game(6, arguments);
 
     /* Use the stock DEMO1 lump and one game tic per render. Measure the
        level itself, so omit the screen melt that transitions into it. */
@@ -269,4 +399,5 @@ int main(void)
 {
     return run(65);
 }
+#endif
 #endif

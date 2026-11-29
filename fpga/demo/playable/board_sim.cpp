@@ -1,0 +1,321 @@
+#include "Vlizard_i9_playable.h"
+
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <set>
+#include <vector>
+
+class Sdram {
+    std::vector<uint32_t> words = std::vector<uint32_t>(1 << 21, 0x5a5a5a5a);
+    std::array<int, 4> row = {-1, -1, -1, -1};
+    std::array<uint64_t, 4> activated_at = {};
+    std::array<uint64_t, 4> written_at = {};
+    uint64_t read_at = 0;
+    uint64_t last_refresh = 0;
+    unsigned read_index = 0;
+    unsigned second_write = 0;
+    bool writing = false;
+    bool initialized = false;
+
+public:
+    unsigned refreshes = 0, reads = 0, writes = 0;
+
+    // Called when the forwarded clock rises, half a processor cycle after
+    // the controller changes its command/address. Read data remains valid
+    // until the corresponding rising processor edge.
+    void edge(Vlizard_i9_playable &top, uint64_t cycle)
+    {
+        const auto command = top.dram_command;
+        const auto bank = top.dram_bank;
+        const auto address = top.dram_addr;
+        if (initialized)
+            assert(cycle - last_refresh < 391);
+        if (read_at && (cycle == read_at || cycle == read_at + 1)) {
+            assert(command == 7 && !top.sim_dram_oe);
+            top.sim_dram_in = words.at(read_index + (cycle - read_at));
+        }
+        if (writing) {
+            assert(command == 7 && top.sim_dram_oe);
+            words.at(second_write) = top.sim_dram_out;
+            written_at[(second_write >> 8) & 3] = cycle;
+            writing = false;
+        }
+        if (command != 7)
+            assert(cycle - last_refresh >= 2);
+
+        switch (command) {
+        case 7: break;
+        case 0: // Mode register: sequential BL2, CAS2, burst writes.
+            assert(refreshes >= 2 && address == 0x21 && bank == 0);
+            initialized = true;
+            break;
+        case 1:
+            for (unsigned b = 0; b < row.size(); ++b)
+                assert(row[b] < 0);
+            last_refresh = cycle;
+            ++refreshes;
+            break;
+        case 2:
+            for (unsigned b = 0; b < row.size(); ++b) {
+                if (b == bank || (address & 0x400)) {
+                    assert(row[b] < 0 || (cycle - activated_at[b] >= 2 &&
+                                         cycle - written_at[b] >= 2));
+                    row[b] = -1;
+                }
+            }
+            break;
+        case 3:
+            assert(initialized && row[bank] < 0);
+            row[bank] = address;
+            activated_at[bank] = cycle;
+            break;
+        case 4:
+        case 5: {
+            assert(initialized && row[bank] >= 0 && cycle > activated_at[bank]);
+            assert((address & 0x701) == 0);
+            const unsigned index = (unsigned(row[bank]) << 10) | (bank << 8) | address;
+            assert(bool(top.sim_dram_oe) == (command == 4));
+            if (command == 4) {
+                words.at(index) = top.sim_dram_out;
+                second_write = index + 1;
+                writing = true;
+                ++writes;
+            } else {
+                read_index = index;
+                read_at = cycle + 2;
+                ++reads;
+            }
+            break;
+        }
+        default: std::abort();
+        }
+    }
+
+    bool loaded(const std::vector<uint8_t> &image) const
+    {
+        for (unsigned byte = 0; byte < 0x80000; ++byte) {
+            const unsigned addr = byte + 0x200;
+            const auto actual = uint8_t(words[addr / 4] >> (8 * (addr % 4)));
+            if (actual != image.at(0x100000 + byte))
+                return false;
+        }
+        return true;
+    }
+};
+
+class Spi {
+    uint32_t command = 0;
+    unsigned bits = 0;
+    bool old_sck = false;
+
+public:
+    const std::vector<uint8_t> image;
+    unsigned read_count = 0;
+
+    explicit Spi(const char *path) : image(read_image(path))
+    {
+        assert(image.size() == 0x800000);
+    }
+
+    static std::vector<uint8_t> read_image(const char *path)
+    {
+        std::ifstream file(path, std::ios::binary);
+        return {std::istreambuf_iterator<char>(file), {}};
+    }
+
+    void step(Vlizard_i9_playable &top, bool mosi_at_edge)
+    {
+        const bool sck = top.sim_flash_sck;
+        if (top.flash_cs_n) {
+            if (bits) {
+                assert(bits == 96);
+                ++read_count;
+            }
+            command = 0;
+            bits = 0;
+        } else if (!old_sck && sck) {
+            if (bits < 32)
+                command = (command << 1) | mosi_at_edge;
+            ++bits;
+        } else if (old_sck && !sck && bits >= 32) {
+            assert((command >> 24) == 3);
+            const unsigned data_bit = bits - 32;
+            top.flash_miso = (image.at((command & 0xffffff) + data_bit / 8) >>
+                              (7 - (data_bit % 8))) & 1;
+        }
+        old_sck = sck;
+    }
+};
+
+class Video {
+    std::array<unsigned, 3> symbol = {};
+    unsigned bits = 0;
+    bool clock = false;
+    bool vertical = true;
+    unsigned active = 0;
+    uint32_t hash = 2166136261u;
+    std::set<uint32_t> colors;
+
+    static unsigned decode(unsigned code)
+    {
+        const unsigned q = (code ^ ((code & 512) ? 255 : 0)) & 255;
+        return q ^ ((q << 1) & 255) ^ ((code & 256) ? 0 : 254);
+    }
+
+    void pixel()
+    {
+        if (symbol[1] == 0b1101010100 && symbol[2] == 0b1101010100) {
+            const bool v = symbol[0] == 0b0101010100 || symbol[0] == 0b1010101011;
+            if (!vertical && v) {
+                if (active == 640 * 480 && colors.size() >= 32) {
+                    if (!first_hash)
+                        first_hash = hash;
+                    different_hash |= first_hash != hash;
+                    ++frames;
+                    if (frames <= 5)
+                        std::printf("TMDS frame %u: %u active pixels, %zu colors, %08x\n",
+                                    frames, active, colors.size(), hash);
+                }
+                active = 0;
+                hash = 2166136261u;
+                colors.clear();
+            }
+            vertical = v;
+        } else {
+            const uint32_t rgb = (decode(symbol[2]) << 16) |
+                                 (decode(symbol[1]) << 8) | decode(symbol[0]);
+            ++active;
+            hash = (hash ^ rgb) * 16777619u;
+            colors.insert(rgb);
+        }
+    }
+
+public:
+    unsigned frames = 0;
+    uint32_t first_hash = 0;
+    bool different_hash = false;
+
+    void edge(unsigned lanes)
+    {
+        const bool next = (lanes >> 3) & 1;
+        if (next && !clock) {
+            if (bits == 10)
+                pixel();
+            bits = 0;
+            symbol.fill(0);
+        }
+        if (bits < 10) {
+            for (unsigned lane = 0; lane < 3; ++lane)
+                symbol[lane] |= ((lanes >> lane) & 1) << bits;
+        }
+        ++bits;
+        clock = next;
+    }
+};
+
+int main(int argc, char **argv)
+{
+    if (argc != 2) {
+        std::fprintf(stderr, "Usage: %s sim_flash.bin\n", argv[0]);
+        return 2;
+    }
+    Vlizard_i9_playable top;
+    Spi spi(argv[1]);
+    Sdram ram;
+    Video video;
+    bool booted = false, held = false, released = false, moved = false;
+    bool have_position = false;
+    uint64_t first_position = 0;
+    unsigned guest_frames = 0;
+    uint64_t prior_frame = 0, measured_cycles = 0;
+    top.buttons_n = 255;
+    top.clk = top.sim_serial_clk = 0;
+    top.eval();
+
+    for (uint64_t cycle = 0; cycle < 150000000; ++cycle) {
+        const bool spi_mosi = top.flash_mosi;
+        const bool debug_call = top.sim_debug_call;
+        const uint64_t debug = top.sim_debug;
+        top.clk = 1;
+        top.eval();
+        spi.step(top, spi_mosi);
+        if (top.sim_booted && !booted) {
+            booted = true;
+            assert(ram.loaded(spi.image) && spi.read_count == 65536);
+            std::printf("SPI boot copied and verified 512 KiB at cycle %llu\n",
+                        static_cast<unsigned long long>(cycle));
+        }
+        if (debug_call) {
+            const uint8_t marker = debug >> 56;
+            if (marker == 0x10)
+                std::putchar(debug & 255);
+            else if (marker == 0x11)
+                std::puts("Guest initialized");
+            else if (marker == 0x21) {
+                ++guest_frames;
+                std::printf("Guest submitted frame %u at cycle %llu\n", guest_frames,
+                            static_cast<unsigned long long>(cycle));
+                if (guest_frames > 1)
+                    measured_cycles += cycle - prior_frame;
+                prior_frame = cycle;
+                if (guest_frames == 1)
+                    top.buttons_n = 254;
+                else if (guest_frames == 4)
+                    top.buttons_n = 255;
+            } else if (marker == 0x22) {
+                if (debug & 1) held = true;
+                if (!(debug & 1) && held) released = true;
+                std::printf("Guest buttons %02x\n", unsigned(debug) & 255);
+            } else if (marker == 0x23) {
+                const uint64_t position = debug & 0x00ffffffffffffffULL;
+                if (!have_position) {
+                    first_position = position;
+                    have_position = true;
+                }
+                if (held && position != first_position && !moved) {
+                    moved = true;
+                    std::puts("Guest player moved after the forward button");
+                }
+            } else if (marker == 0xef || marker >= 0xf0) {
+                std::fprintf(stderr, "Guest fault marker %016llx at cycle %llu\n",
+                             static_cast<unsigned long long>(debug),
+                             static_cast<unsigned long long>(cycle));
+                return 1;
+            }
+        }
+        // Keep the video PLL model idle before game init. Once framebuffer
+        // publication begins, generate each 125 MHz DDR edge for each 25 MHz cycle.
+        const bool raster = guest_frames != 0;
+        for (unsigned phase = 0; phase < 5; ++phase) {
+            if (phase == 2) {
+                top.clk = 0;
+                top.eval();
+                assert(top.dram_clk);
+                ram.edge(top, cycle);
+            }
+            if (raster) {
+                top.sim_serial_clk = 1;
+                top.eval();
+                video.edge(top.tmds);
+                top.sim_serial_clk = 0;
+                top.eval();
+                video.edge(top.tmds);
+            }
+        }
+        if (guest_frames >= 6 && held && moved && released && video.frames >= 5 && video.different_hash) {
+            std::printf("PASS: %u guest frames, %.2f FPS at 25 MHz after first frame, "
+                        "%u SDRAM refreshes, %u reads, %u writes, %u SPI transactions\n",
+                        guest_frames, 25000000.0 * (guest_frames - 1) / measured_cycles,
+                        ram.refreshes, ram.reads, ram.writes, spi.read_count);
+            return 0;
+        }
+    }
+    std::fprintf(stderr, "Timed out after %u guest frames and %u decoded video frames\n",
+                 guest_frames, video.frames);
+    return 1;
+}

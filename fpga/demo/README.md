@@ -1,5 +1,8 @@
 # Lizard on the Colorlight i9
 
+The [playable prototype](playable/README.md) connects SDRAM, SPI flash,
+buttons and DVI video over HDMI on the i9 v7.2 with the Muse Lab carrier.
+
 The [30 MHz PLL profile](short_m/README.md) targets the Colorlight i9 v7.2
 (LFE5U-45F-6BG381C). It uses a one-stage multiplier, a radix-16 divider,
 six regular issue entries, and an 8 KiB D-cache. The two-stage variant

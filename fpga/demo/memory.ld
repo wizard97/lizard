@@ -8,7 +8,8 @@ SECTIONS {
         PROVIDE(__global_pointer$ = . + 0x800);
         *(.sdata .sdata.*)
     } > ram
-    .bss (NOLOAD) : {
+    .bss (NOLOAD) : ALIGN(8) {
+        __bss_start = .;
         *(.sbss .sbss.* .bss .bss.* COMMON)
         . = ALIGN(16);
         __heap_start = .;
