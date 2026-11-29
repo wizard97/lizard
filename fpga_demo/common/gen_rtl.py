@@ -27,7 +27,7 @@ def stabilize_module_names(model, aliases, preserve_legacy_names,
     if raw_name not in selected:
         if raw_name in aliases:
             base = aliases[raw_name]
-        elif stable_hash != old_hash:
+        elif stable_hash != old_hash and not hasattr(model, 'explicit_modulename'):
             base = '{}_{}'.format(type(model).__name__, hex(abs(hash(stable_hash))))
         else:
             base = raw_name
@@ -99,7 +99,6 @@ if args.native:
     general.COMPACT_ISSUE = args.compact_issue
     general.LATE_ISSUE_KILL = args.late_issue_kill
     general.ADDRESS_PIPE = args.address_pipe
-    general.PRIORITIZE_STORE_ADDRESSES = args.prioritize_store_addresses
     general.MUL_NSTAGES = args.multiply_stages
     general.BTB_INDEX_BITS = args.btb_bits
     general.DIRECTION_INDEX_BITS = args.direction_bits
@@ -132,7 +131,8 @@ for msg, layout in (
 ):
     assert {name: (field.start, field.stop) for name, field in msg.bitfields.items()} == layout
 
-cpu = Proc(ProcInterface(), bus.MemMsg)
+cpu = Proc(ProcInterface(), bus.MemMsg,
+           prioritize_store_addresses=args.prioritize_store_addresses)
 cpu.explicit_modulename = 'proc'
 cpu.elaborate()
 # PyMTL hashes the address of callable constructor arguments into module names.

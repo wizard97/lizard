@@ -54,8 +54,18 @@ class Proc(Model):
   8. Commit: Reorder the instruction in a ROB and retire then when they reach the head
   """
 
-  def __init__(s, interface, MemMsg, load_slots=LOAD_SLOTS,
-               store_credits=STORE_CREDITS):
+  def __init__(s,
+               interface,
+               MemMsg,
+               load_slots=LOAD_SLOTS,
+               store_credits=STORE_CREDITS,
+               prioritize_store_addresses=False):
+    """Build the core with the selected memory pipeline options.
+
+    ``load_slots`` limits outstanding tagged loads. ``store_credits`` limits
+    committed stores waiting for a memory acknowledgment. Store-address
+    priority lets a ready store address issue ahead of older loads.
+    """
     UseInterface(s, interface)
     s.require(
         DataFenceSpec(),
@@ -131,10 +141,14 @@ class Proc(Model):
     s.connect_m(s.cflow.dflow_free_snapshot, s.dflow.free_snapshot)
     s.connect_m(s.cflow.dflow_rollback, s.dflow.rollback)
 
-    # Memory flow
-    s.mflow_interface = MemoryFlowManagerInterface(XLEN, MEM_MAX_SIZE,
-                                                   STORE_QUEUE_SIZE)
+    # Store addresses can reach memory flow out of program order with priority.
+    # Give the hazard check the ROB sequence of each access in that mode.
+    mem_seq_nbits = INST_IDX_NBITS if prioritize_store_addresses else 0
+    s.mflow_interface = MemoryFlowManagerInterface(
+        XLEN, MEM_MAX_SIZE, STORE_QUEUE_SIZE, mem_seq_nbits)
     s.mflow = MemoryFlowManager(s.mflow_interface, MemMsg, store_credits)
+    if mem_seq_nbits:
+      s.connect_m(s.mflow.get_head, s.cflow.get_head)
     s.connect_m(s.mflow.memory_control, s.memory_control)
     s.connect_m(s.mb_recv_1, s.mflow.mb_recv)
     s.connect_m(s.mb_send_1, s.mflow.mb_send)
@@ -218,7 +232,8 @@ class Proc(Model):
         PREG_COUNT,
         NUM_MEM_ISSUE_SLOTS,
         num_updated=ISSUE_NUM_UDPATED_PORTS,
-        set_ordered=IssueOrderedStores)
+        set_ordered=IssueOrderedStores,
+        prioritize_store_addresses=prioritize_store_addresses)
     s.connect_m(s.io_issue.kill_notify, s.kill_notifier.kill_notify)
     s.connect_m(s.issue_selector.mem_peek, s.io_issue.in_peek)
     s.connect_m(s.issue_selector.mem_take, s.io_issue.in_take)
@@ -293,7 +308,7 @@ class Proc(Model):
 
     ### Loads and AGU
     s.mem_interface = LsuMemPipeInterface()
-    s.mem = LsuMemPipe(s.mem_interface, load_slots)
+    s.mem = LsuMemPipe(s.mem_interface, load_slots, mem_seq_nbits)
     s.connect_m(s.mem.memory_control, s.memory_control)
     s.connect_m(s.load_status, s.mem.load_status)
     s.connect_m(s.mem.in_peek, s.io_dispatch.peek)

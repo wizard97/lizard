@@ -4,6 +4,8 @@ These builds connect Lizard's instruction and data memory methods to the board's
 
 The flow generates RTL from the checked-out source using a fixed compact profile. A historical core uses the features it implements at that revision. Build directories contain only generated results and are separate from source. Use a different OUT for each revision and seed.
 
+Store-address priority is a Python parameter on `Proc`, `prioritize_store_addresses`. It defaults to `False` for the i9 timing build. Pass `True` when instantiating the core to enable it.
+
 Use Python 2.7 and Cornell PyMTL 4a96738724b007cbd684753aed0ac3de5b5dbebb for generation, with the Python 2 dependencies on PYMTL_DEPS. The i9 build uses Yosys 0.71+140 (0aea618d4), nextpnr-ecp5 0.11.1-132 (b4faf934), and ecppack from the same OSS CAD Suite installation. The Ti375 build uses licensed Efinity 2026.2.305. Tool and dependency paths are supplied by the caller. The build fetches no dependencies.
 
     make -C fpga_demo i9 OUT=/tmp/lizard-i9 PYTHON2=/path/to/python2 \
