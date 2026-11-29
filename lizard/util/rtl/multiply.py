@@ -418,3 +418,97 @@ class MulCombinational(Model):
       @s.combinational
       def trunc_prod():
         s.mult_res.v = s.tmp_res[:plen]
+
+
+class ShortMultiplier(Model):
+
+  def __init__(s, interface, stages):
+    UseInterface(s, interface)
+    assert s.interface.DataLen == 64 and s.interface.KeepUpper
+    assert stages in (1, 2)
+    s.rows = [Wire(80) for _ in range(4)]
+    s.digits = [Wire(16) for _ in range(4)]
+    s.aligned = [Wire(128) for _ in range(4)]
+    s.sum0 = Wire(128)
+    s.carry0 = Wire(128)
+    s.sum1 = Wire(128)
+    s.carry1 = Wire(128)
+    s.sign_a = Wire(1)
+    s.sign_b = Wire(1)
+    s.correction_a = Wire(64)
+    s.correction_b = Wire(64)
+    s.correction = Wire(64)
+    s.unsigned_product = Wire(128)
+    s.stage_product = Wire(128)
+    s.stage_correction = Wire(64)
+    s.product = Wire(128)
+    s.result = Wire(128)
+    s.valid = Wire(1)
+    s.ready = Wire(1)
+    s.stage_valid = Wire(1)
+
+    for i in range(4):
+      @s.combinational
+      def row(i=i, low=16 * i, high=16 * (i + 1)):
+        s.digits[i].v = s.mult_src2[low:high]
+        s.rows[i].v = s.mult_src1 * s.digits[i]
+
+      @s.combinational
+      def align(i=i, shift=16 * i):
+        # The assignment makes the concatenation 128 bits before shifting.
+        s.aligned[i].v = concat(Bits(48, 0), s.rows[i]) << shift
+
+    @s.combinational
+    def product():
+      s.sum0.v = s.aligned[0] ^ s.aligned[1] ^ s.aligned[2]
+      s.carry0.v = ((s.aligned[0] & s.aligned[1]) |
+                    ((s.aligned[0] | s.aligned[1]) & s.aligned[2])) << 1
+      s.sum1.v = s.sum0 ^ s.carry0 ^ s.aligned[3]
+      s.carry1.v = ((s.sum0 & s.carry0) |
+                    ((s.sum0 | s.carry0) & s.aligned[3])) << 1
+      s.unsigned_product.v = s.sum1 + s.carry1
+      s.sign_a.v = s.mult_src1_signed and s.mult_src1[63]
+      s.sign_b.v = s.mult_src2_signed and s.mult_src2[63]
+      s.correction_a.v = s.mult_src2 if s.sign_a else 0
+      s.correction_b.v = s.mult_src1 if s.sign_b else 0
+      s.correction.v = s.correction_a + s.correction_b
+
+    @s.combinational
+    def finish():
+      s.product.v = concat(s.stage_product[64:128] - s.stage_correction,
+                           s.stage_product[0:64])
+      s.ready.v = not s.valid or s.take_call
+
+    s.connect(s.peek_rdy, s.valid)
+    s.connect(s.take_rdy, s.valid)
+    s.connect(s.peek_res, s.result)
+
+    if stages == 1:
+      s.connect_wire(s.stage_valid, s.mult_call)
+      s.connect_wire(s.stage_product, s.unsigned_product)
+      s.connect_wire(s.stage_correction, s.correction)
+      s.connect(s.mult_rdy, s.ready)
+    else:
+
+      @s.combinational
+      def ready_rows():
+        s.mult_rdy.v = not s.stage_valid or s.ready
+
+      @s.tick_rtl
+      def register_rows():
+        if s.reset:
+          s.stage_valid.n = 0
+        elif s.mult_rdy:
+          s.stage_valid.n = s.mult_call
+          if s.mult_call:
+            s.stage_product.n = s.unsigned_product
+            s.stage_correction.n = s.correction
+
+    @s.tick_rtl
+    def register_result():
+      if s.reset:
+        s.valid.n = 0
+      elif s.ready:
+        s.valid.n = s.stage_valid
+        if s.stage_valid:
+          s.result.n = s.product

@@ -32,7 +32,7 @@ def profile_settings(clock_mhz):
   """Return a copy of the core settings for a supported board clock."""
   settings = dict(
       NATIVE_CORE=True, COMPACT_ISSUE=True, ADDRESS_PIPE=False,
-      ENABLE_BTB=1, MAX_SPEC_DEPTH=2, LOAD_SLOTS=2)
+      ENABLE_BTB=1, MAX_SPEC_DEPTH=2, LOAD_SLOTS=2, MUL_NSTAGES=2)
   settings.update(_PROFILES[clock_mhz])
   return settings
 
