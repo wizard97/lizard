@@ -7,9 +7,12 @@ parser = argparse.ArgumentParser()
 parser.add_argument("rtl", type=Path)
 parser.add_argument("cached", type=Path)
 parser.add_argument("output_directory", type=Path)
+parser.add_argument("--regular-slots", type=int, choices=range(1, 9), default=8)
+parser.add_argument("--memory-slots", type=int, choices=range(1, 9), default=4)
 args = parser.parse_args()
 
 source = args.rtl.read_text()
+buffered_issue = "wire issue_valid;" in source
 start = source.index("module proc #(")
 stop = source.index("\nendmodule", start)
 top = source[start:stop]
@@ -28,7 +31,7 @@ def queue_value(queue, slot, name):
 
 def head_in_queue(ready):
     candidates = []
-    for queue, count in (("oo_issue", 8), ("io_issue", 4)):
+    for queue, count in (("oo_issue", args.regular_slots), ("io_issue", args.memory_slots)):
         for i in range(count):
             valid = queue_value(queue, i, "status_valid")
             if ready:
@@ -40,9 +43,12 @@ def head_in_queue(ready):
 probes = {
     "rob_count": (5, "cflow.seq.num$read_data"),
     "regular_valid": (8, "{" + ", ".join(
-        f"oo_issue.iq.slots_${i:03d}$status_valid" for i in reversed(range(8))) + "}"),
-    "memory_valid": (4, "{" + ", ".join(
-        queue_value("io_issue", i, "status_valid") for i in reversed(range(4))) + "}"),
+        ["1'b0"] * (8 - args.regular_slots)
+        + [queue_value("oo_issue", i, "status_valid")
+           for i in reversed(range(args.regular_slots))]) + "}"),
+    "memory_valid": (args.memory_slots, "{" + ", ".join(
+        queue_value("io_issue", i, "status_valid")
+        for i in reversed(range(args.memory_slots))) + "}"),
     "regular_ready": (1, "oo_issue$peek_rdy"),
     "memory_ready": (1, "io_issue$peek_rdy"),
     "regular_issue": (1, "oo_issue$take_call"),
@@ -79,7 +85,10 @@ probes = {
     "rename_serial_block": (1, "cflow.serial$read_data || (rename$register_serialize && cflow.seq$free_rdy)"),
     "regular_iq_block": (1, f"issue_selector$in_peek_rdy && (!{is_mem} || {is_store}) && !oo_issue$can_take_rdy"),
     "memory_iq_block": (1, f"issue_selector$in_peek_rdy && {is_mem} && !io_issue$can_take_rdy"),
-    "head_mem_request": (1, at_head("mem$in_peek_msg", "mem$in_peek_rdy", "[72:69]")),
+    "head_mem_request": (1, at_head(
+        "mem.issue_message" if buffered_issue else "mem$in_peek_msg",
+        "mem.issue_valid" if buffered_issue else "mem$in_peek_rdy",
+        "[72:69]")),
     "head_mem_response": (1, " || ".join(at_head(f"mem.load_message[{i}]",
         f"mem.pending[{i}] && !mem.dead[{i}]", "[72:69]") for i in range(2))),
     "head_load_order_block": (1, "mem$store_pending_pending"),

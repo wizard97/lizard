@@ -39,7 +39,7 @@ module lizard_dcache #(
 
     reg [3:0] state;
     reg [SETS-1:0] valid, dirty;
-    reg [TAG_BITS-1:0] tags [0:SETS-1];
+    (* ram_style = "distributed" *) reg [TAG_BITS-1:0] tags [0:SETS-1];
     reg [63:0] contents [0:SETS*2-1];
     reg [63:0] array_word;
     reg [TAG_BITS-1:0] array_tag;

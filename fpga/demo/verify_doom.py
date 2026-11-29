@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """Check the RTL Doom replay against the native build of the same guest."""
+import argparse
 import csv
 import re
-import sys
 from pathlib import Path
 
-profile, reference = map(Path, sys.argv[1:])
-hashes = re.findall(r"^reference,(\d+),([0-9a-f]{16})$", reference.read_text(), re.M)
-with profile.open(newline="") as stream:
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("profile", type=Path)
+parser.add_argument("reference", type=Path)
+parser.add_argument("--clock-mhz", type=float, default=25)
+args = parser.parse_args()
+
+hashes = re.findall(r"^reference,(\d+),([0-9a-f]{16})$", args.reference.read_text(), re.M)
+with args.profile.open(newline="") as stream:
     frames = list(csv.DictReader(stream))
 
 if [frame["frame"] for frame in frames] != ["0", "1", "2", "3"]:
@@ -28,4 +33,4 @@ cycles = sum(int(frame["cycles"]) for frame in scored)
 retired = sum(int(frame["retired"]) for frame in scored)
 print("PASS: All four Doom framebuffer hashes match the native replay")
 print(f"{cycles / len(scored):,.0f} cycles/frame, {cycles / retired:.3f} CPI, "
-      f"{25_000_000 * len(scored) / cycles:.2f} simulated FPS at 25 MHz")
+      f"{args.clock_mhz * 1_000_000 * len(scored) / cycles:.2f} simulated FPS at {args.clock_mhz:g} MHz")

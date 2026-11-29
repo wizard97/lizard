@@ -1,8 +1,13 @@
 # Lizard on the Colorlight i9
 
-The default build targets the Colorlight i9 v7.2 (LFE5U-45F-6BG381C)
-at 25 MHz. It uses a 16-entry reorder buffer, 48 physical registers,
-eight regular issue entries, and four memory issue entries.
+The [30 MHz PLL profile](short_m/README.md) targets the Colorlight i9 v7.2
+(LFE5U-45F-6BG381C). It uses a one-stage multiplier, a radix-16 divider,
+six regular issue entries, and an 8 KiB D-cache. The two-stage variant
+is available for comparison.
+
+The direct-clock profile described below uses the board's 25 MHz
+oscillator, a 16-entry reorder buffer, 48 physical registers, eight
+regular issue entries, and four memory issue entries.
 
 - The 64-entry direct-mapped BTB uses a PC XOR hash and tags in LUT RAM.
   It reads the predicted target in the fetch cycle. Taken branches
