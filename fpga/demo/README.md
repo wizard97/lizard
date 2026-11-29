@@ -97,7 +97,7 @@ index widths. BTB widths 5 through 7 give 32 through 128 entries.
 I-cache widths 8 through 11 give 4 through 32 KiB. Use `SEED` to
 override the routing seed.
 
-The best seed-3 route reached 28.47 MHz with Yosys 0.71+140 and
+The best seed-3 route reached 28.51 MHz with Yosys 0.71+140 and
 nextpnr-ecp5 0.11.1-132. Timing-driven rip-up brought a separate seed-3
 placement from 27.39 MHz to 27.61 MHz. The design used 28,957 of
 43,848 combinational cells and 16 of 108 block RAMs. The LED result
