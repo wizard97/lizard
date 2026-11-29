@@ -36,26 +36,54 @@ class I9FencePlugin extends Plugin[VexRiscv] {
 }
 
 object GenI9 extends App {
-  SpinalVerilog(new VexRiscv(VexRiscvConfig(plugins = List(
+  case class Options(output: String = ".", predictorBits: Int = 8,
+                     divUnroll: Int = 1, earlyBranch: Boolean = false,
+                     earlyShift: Boolean = false, fetchInjector: Boolean = true,
+                     predictionBuffer: Boolean = true, compressed: Boolean = false,
+                     decodeBranchSrc2: Boolean = false, lateLoad: Boolean = false)
+
+  def readOptions(remaining: List[String], current: Options): Options = remaining match {
+    case Nil => current
+    case "--output" :: value :: rest => readOptions(rest, current.copy(output = value))
+    case "--predictor-bits" :: value :: rest => readOptions(rest, current.copy(predictorBits = value.toInt))
+    case "--div-unroll" :: value :: rest => readOptions(rest, current.copy(divUnroll = value.toInt))
+    case "--early-branch" :: rest => readOptions(rest, current.copy(earlyBranch = true))
+    case "--early-shift" :: rest => readOptions(rest, current.copy(earlyShift = true))
+    case "--no-fetch-injector" :: rest => readOptions(rest, current.copy(fetchInjector = false))
+    case "--no-prediction-buffer" :: rest => readOptions(rest, current.copy(predictionBuffer = false))
+    case "--compressed" :: rest => readOptions(rest, current.copy(compressed = true))
+    case "--late-load" :: rest => readOptions(rest, current.copy(lateLoad = true))
+    case "--decode-branch-src2" :: rest => readOptions(rest, current.copy(decodeBranchSrc2 = true))
+    case flag :: _ => throw new IllegalArgumentException(s"Unknown or incomplete option $flag")
+  }
+
+  val options = readOptions(args.toList, Options())
+  require(options.predictorBits >= 6 && options.predictorBits <= 11)
+  require(Set(1, 2, 4, 8).contains(options.divUnroll))
+
+  val plugins = List(
     new IBusSimplePlugin(
       resetVector = 0x200,
       cmdForkOnSecondStage = false,
       cmdForkPersistence = false,
       prediction = DYNAMIC_TARGET,
-      historyRamSizeLog2 = 8,
+      historyRamSizeLog2 = options.predictorBits,
       catchAccessFault = true,
-      compressedGen = false
+      compressedGen = options.compressed,
+      injectorStage = options.fetchInjector,
+      predictionBuffer = options.predictionBuffer
     ),
     new DBusSimplePlugin(
       catchAddressMisaligned = true,
       catchAccessFault = true,
-      earlyInjection = true
+      earlyInjection = !options.lateLoad
     ),
     new DecoderSimplePlugin(catchIllegalInstruction = true),
-    new RegFilePlugin(regFileReadyKind = plugin.SYNC, zeroBoot = false),
+    new RegFilePlugin(regFileReadyKind = if (options.fetchInjector) plugin.SYNC else plugin.ASYNC,
+      zeroBoot = false),
     new IntAluPlugin,
     new SrcPlugin(separatedAddSub = false, executeInsertion = true),
-    new FullBarrelShifterPlugin,
+    new FullBarrelShifterPlugin(earlyInjection = options.earlyShift),
     new HazardSimplePlugin(
       bypassExecute = true,
       bypassMemory = true,
@@ -66,9 +94,13 @@ object GenI9 extends App {
       pessimisticAddressMatch = false
     ),
     new MulPlugin,
-    new DivPlugin,
+    if (options.divUnroll == 1) new DivPlugin
+    else new MulDivIterativePlugin(genMul = false, genDiv = true, divUnrollFactor = options.divUnroll),
     new CsrPlugin(CsrPluginConfig.small),
-    new BranchPlugin(earlyBranch = false, catchAddressMisaligned = true),
+    new BranchPlugin(earlyBranch = options.earlyBranch, catchAddressMisaligned = true,
+      decodeBranchSrc2 = options.decodeBranchSrc2),
     new I9FencePlugin
-  ))))
+  )
+  SpinalConfig(targetDirectory = options.output).generateVerilog(
+    new VexRiscv(VexRiscvConfig(plugins = plugins)))
 }

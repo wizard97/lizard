@@ -3,7 +3,8 @@
 // outstanding aligned 64-bit read, with two reads per 16-byte cache line.
 module lizard_icache #(
     parameter integer INDEX_BITS = 8,
-    parameter integer ADDRESS_BITS = 23
+    parameter integer ADDRESS_BITS = 23,
+    parameter bit FREE_RUN_READ = 0
 ) (
     input wire clk,
     input wire reset,
@@ -73,10 +74,19 @@ module lizard_icache #(
     assign cache_miss = state == LOOKUP && lookup_status == OK && !hit;
     assign cache_fill_wait = state == FILL_REQUEST || state == FILL_RESPONSE;
 
+`ifdef VERILATOR
+    always @(posedge clk) begin
+        if (FREE_RUN_READ && !reset && lookup_reply)
+            assert (response_call);
+    end
+`endif
+
     // Synchronous data lookup maps onto the ECP5's block RAM. Capture the
     // addressed validity bit in the same cycle as the tag and data reads.
     always @(posedge clk) begin
-        if (accept) begin
+        // Vex's adapter consumes every ready response on the same edge, so
+        // a free-running read can bypass the hit-to-RAM-enable timing path.
+        if (FREE_RUN_READ || accept) begin
             lookup_word <= contents[address[INDEX_BITS+3:3]];
             lookup_tag <= tags[request_index];
         end

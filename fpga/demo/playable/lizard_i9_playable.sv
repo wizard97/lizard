@@ -3,7 +3,10 @@ module lizard_i9_playable #(
     parameter integer SYS_MHZ = 30,
     parameter integer ICACHE_INDEX_BITS = 10,
     parameter integer DCACHE_INDEX_BITS = 11,
-    parameter [1:0] DATA_PIPE = 2'b01
+    parameter [1:0] DATA_PIPE = 2'b01,
+    parameter integer SYS_KHZ = 1000 * SYS_MHZ,
+    parameter bit ICACHE_FREE_RUN_READ = 0,
+    parameter bit DATA_SKID = 0
 ) (
     input wire clk,
     input wire [7:0] buttons_n,
@@ -27,6 +30,12 @@ module lizard_i9_playable #(
     input wire [31:0] sim_dram_in,
     output wire [31:0] sim_dram_out,
     output wire sim_dram_oe
+`ifdef I9_CORE_PROFILE
+    , output wire [31:0] sim_retire_pc, sim_head_pc, sim_branch_pc,
+                         sim_retire_instruction, sim_head_instruction, sim_branch_instruction,
+    output wire sim_head_valid, sim_branch_resolved, sim_branch_missed,
+                sim_head_store_blocked, sim_head_fence_blocked
+`endif
 `endif
 );
     wire sys_clk, sys_lock, serial_clk, video_lock;
@@ -36,6 +45,9 @@ module lizard_i9_playable #(
     assign sys_lock = 1;
     assign video_lock = 1;
 `else
+`ifdef I9_PLL_GENERATED
+    i9_sys_pll core_pll (.ref_clk(clk), .sys_clk(sys_clk), .locked(sys_lock));
+`else
     if (SYS_MHZ == 35) begin : clock35
         i9_pll_35 core_pll (.ref_clk(clk), .sys_clk(sys_clk), .locked(sys_lock));
     end else if (SYS_MHZ == 33) begin : clock33
@@ -43,6 +55,7 @@ module lizard_i9_playable #(
     end else begin : clock30
         i9_pll_30 core_pll (.ref_clk(clk), .feedback_out(), .sys_clk(sys_clk), .locked(sys_lock));
     end
+`endif
     i9_video_pll video_pll (.ref_clk(clk), .serial_clk(serial_clk), .locked(video_lock));
 `endif
 
@@ -99,6 +112,8 @@ module lizard_i9_playable #(
     wire [75:0] response;
     wire instruction_wait, data_wait, retired, data_fence;
     lizard_cached #(.DATA_PIPE(DATA_PIPE), .ICACHE_INDEX_BITS(ICACHE_INDEX_BITS),
+                    .DATA_SKID(DATA_SKID),
+                    .ICACHE_FREE_RUN_READ(ICACHE_FREE_RUN_READ),
                     .DCACHE_INDEX_BITS(DCACHE_INDEX_BITS),
                     .DIRECTION_INDEX_BITS(DIRECTION_INDEX_BITS)) core (
         .clk(sys_clk), .reset(!booted),
@@ -158,7 +173,8 @@ module lizard_i9_playable #(
     assign dram_dq = dram_dq_oe ? dram_dq_out : 32'bz;
     assign dram_dq_in = dram_dq;
 `endif
-    i9_sdram #(.STARTUP_CYCLES(210*SYS_MHZ), .REFRESH_CYCLES(12*SYS_MHZ)) memory (
+    i9_sdram #(.STARTUP_CYCLES((210*SYS_KHZ + 999)/1000), .REFRESH_CYCLES(12*SYS_KHZ/1000),
+               .CLOCK_KHZ(SYS_KHZ)) memory (
         .clk(sys_clk), .reset(reset), .valid(ram_valid), .write(ram_write),
         .addr(ram_addr), .mask(ram_mask), .wdata(ram_wdata), .ready(ram_ready),
         .done(ram_done), .rdata(ram_rdata), .command(dram_command),
@@ -195,11 +211,65 @@ module lizard_i9_playable #(
     assign sim_frame_dma = bus_active && bus.addr == 64'h20000018 && !bus.response_ready[1];
     assign sim_data_fence = data_fence;
     assign sim_debug_call = debug_call;
+`ifdef I9_CORE_PROFILE
+`ifdef LIZARD_VEX
+    wire writeback_valid = core.cpu.cpu.writeBack_arbitration_isValid;
+    wire memory_valid = core.cpu.cpu.memory_arbitration_isValid;
+    wire execute_valid = core.cpu.cpu.execute_arbitration_isValid;
+    assign sim_retire_pc = core.cpu.cpu.lastStagePc;
+    assign sim_retire_instruction = core.cpu.cpu.lastStageInstruction;
+    assign sim_head_valid = writeback_valid || memory_valid || execute_valid;
+    assign sim_head_pc = writeback_valid ? sim_retire_pc :
+                         memory_valid ? core.cpu.cpu.memory_PC : core.cpu.cpu.execute_PC;
+    assign sim_head_instruction = writeback_valid ? sim_retire_instruction :
+                         memory_valid ? core.cpu.cpu.memory_INSTRUCTION : core.cpu.cpu.execute_INSTRUCTION;
+    assign sim_head_store_blocked = core.cpu.data_valid && core.cpu.data_write && !core.cpu.data_ready;
+    assign sim_head_fence_blocked = core.cpu.fence && !core.cpu.data_fence_done;
+`ifdef I9_PROFILE_EARLY_BRANCH
+    assign sim_branch_pc = core.cpu.cpu.execute_PC;
+    assign sim_branch_instruction = core.cpu.cpu.execute_INSTRUCTION;
+    wire branch_stage_fired = core.cpu.cpu.execute_arbitration_isFiring;
+    wire prediction_wrong = core.cpu.cpu.execute_BranchPlugin_predictionMissmatch;
+`else
+    assign sim_branch_pc = core.cpu.cpu.memory_PC;
+    assign sim_branch_instruction = core.cpu.cpu.memory_INSTRUCTION;
+    wire branch_stage_fired = core.cpu.cpu.memory_arbitration_isFiring;
+    wire prediction_wrong = core.cpu.cpu.memory_BranchPlugin_predictionMissmatch;
+`endif
+    wire [6:0] branch_opcode = sim_branch_instruction[6:0];
+    assign sim_branch_resolved = branch_stage_fired &&
+        (branch_opcode == 7'h63 || branch_opcode == 7'h6f || branch_opcode == 7'h67);
+    assign sim_branch_missed = branch_stage_fired && prediction_wrong;
+`else
+    // The traced core already exposes allocation and retirement sequence
+    // numbers. Record the allocated PC without changing the hardware ROB.
+    localparam integer PROFILE_ROB_SIZE = 1 << $bits(core.cpu.cflow$register_seq);
+    reg [31:0] allocated_pc [0:PROFILE_ROB_SIZE-1];
+    always @(posedge sys_clk) begin
+        if (core.cpu.cflow$register_call && core.cpu.cflow$register_success)
+            allocated_pc[core.cpu.cflow$register_seq] <= core.cpu.cflow$register_pc[31:0];
+    end
+    assign sim_head_valid = core.cpu.cflow$get_head_rdy;
+    assign sim_head_pc = allocated_pc[core.cpu.cflow$get_head_seq];
+    assign sim_retire_pc = sim_head_pc;
+    assign sim_branch_pc = core.cpu.branch$btb_write_key[31:0];
+    // The simulator decodes these PCs from the immutable guest image.
+    assign sim_retire_instruction = 0;
+    assign sim_head_instruction = 0;
+    assign sim_branch_instruction = 0;
+    assign sim_branch_resolved = branch_resolved;
+    assign sim_branch_missed = branch_missed;
+    assign sim_head_store_blocked = sim_head_valid && core.cpu.commit.rob$check_done_is_rdy &&
+                                    !core.cpu.commit.wait_for_store;
+    assign sim_head_fence_blocked = sim_head_valid && core.cpu.commit.fence_request &&
+                                    !core.cpu.commit.wait_for_fence;
+`endif
+`endif
 `else
     USRMCLK flash_clock (.USRMCLKI(flash_sck), .USRMCLKTS(1'b0));
 `endif
 
-    i9_game_io #(.CLOCK_MHZ(SYS_MHZ)) gpio (
+    i9_game_io #(.CLOCK_KHZ(SYS_KHZ)) gpio (
         .clk(sys_clk), .reset(reset), .buttons_n(buttons_n),
         .buttons(buttons), .microseconds(microseconds)
     );

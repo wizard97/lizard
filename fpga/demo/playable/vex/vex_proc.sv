@@ -1,4 +1,10 @@
 // Adapt the uncached RV32IM VexRiscv ports to the shared i9 cache wrapper.
+`ifndef VEX_STORE_CREDITS
+`define VEX_STORE_CREDITS 2
+`endif
+`ifndef VEX_ACK_TURNOVER
+`define VEX_ACK_TURNOVER 1
+`endif
 module proc (
     input wire clk, reset,
     output wire db_recv_call,
@@ -33,7 +39,9 @@ module proc (
     wire [31:0] address, write_data;
     wire [1:0] size;
     reg load_pending;
-    reg [1:0] stores_pending;
+    localparam integer STORE_CREDITS = `VEX_STORE_CREDITS;
+    localparam integer STORE_COUNT_BITS = $clog2(STORE_CREDITS + 1);
+    reg [STORE_COUNT_BITS-1:0] stores_pending;
     reg [1:0] byte_lane;
     wire debug_address = data_write && (address == 32'h30000000 || address == 32'h30000004);
     wire widen = size == 2 &&
@@ -43,8 +51,9 @@ module proc (
     wire [2:0] length = widen ? 3'd0 : (3'b001 << size);
     wire store_ack = mb_recv_1_rdy && mb_recv_1_msg[72];
     wire load_ack = mb_recv_1_rdy && !mb_recv_1_msg[72];
-    wire store_space = stores_pending < 2 || store_ack;
-    wire load_space = !load_pending || load_ack;
+    wire store_space = stores_pending < STORE_COUNT_BITS'(STORE_CREDITS) ||
+                       (`VEX_ACK_TURNOVER && store_ack);
+    wire load_space = !load_pending || (`VEX_ACK_TURNOVER && load_ack);
     wire data_ready = !fence && (debug_address ? db_send_rdy :
                       mb_send_1_rdy && (data_write ? store_space : load_space));
     wire data_accepted = data_valid && data_ready;

@@ -5,7 +5,9 @@ module lizard_cached #(
     parameter bit ADDRESS_PIPE = 0,
     parameter integer DCACHE_INDEX_BITS = 8,
     parameter bit STORE_ACK_PIPE = 0,
-    parameter integer DIRECTION_INDEX_BITS = 0
+    parameter integer DIRECTION_INDEX_BITS = 0,
+    parameter bit ICACHE_FREE_RUN_READ = 0,
+    parameter bit DATA_SKID = 0
 ) (
     input wire clk,
     input wire reset,
@@ -89,7 +91,7 @@ module lizard_cached #(
         .data_fence_request(fence_request), .data_fence_done(fence_done), .core_turnover(core_turnover)
     );
 
-    lizard_icache #(.INDEX_BITS(ICACHE_INDEX_BITS)) icache (
+    lizard_icache #(.INDEX_BITS(ICACHE_INDEX_BITS), .FREE_RUN_READ(ICACHE_FREE_RUN_READ)) icache (
         .clk(clk), .reset(reset), .invalidate(invalidate),
         .request_call(fetch_call), .request_ready(fetch_ready), .request(fetch_request),
         .response_call(fetch_response_call), .response_ready(fetch_response_ready), .response(fetch_response),
@@ -98,7 +100,30 @@ module lizard_cached #(
         .cache_hit(cache_hit), .cache_miss(cache_miss), .cache_fill_wait(cache_fill_wait)
     );
 
-    if (DATA_PIPE[0]) begin : pipe_request
+    if (DATA_SKID) begin : skid_request
+        reg pending;
+        reg [135:0] payload;
+        wire forward = data_call && data_ready;
+
+        // Pass an unblocked request through on the same cycle. Save one
+        // request when the cache stalls so its ready path ends here.
+        assign data_ready = !pending && !fence_request && !data_writeback_fault;
+        assign cache_request = pending ? payload : data_request;
+        assign cache_request_call = cache_request_ready && (pending || forward);
+        assign cache_fence_request = fence_request && !pending;
+
+        always @(posedge clk) begin
+            if (reset) begin
+                pending <= 0;
+            end else if (pending) begin
+                if (cache_request_call)
+                    pending <= 0;
+            end else if (forward && !cache_request_call) begin
+                pending <= 1;
+                payload <= data_request;
+            end
+        end
+    end else if (DATA_PIPE[0]) begin : pipe_request
         wire space, pending;
         assign data_ready = space && !fence_request && !data_writeback_fault;
         assign cache_request_call = pending && cache_request_ready;

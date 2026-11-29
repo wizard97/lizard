@@ -1,9 +1,10 @@
-// M12L64322A at 25–30 MHz, CAS latency 2. Four 32-bit beats per read
+// M12L64322A with CAS latency 2. Four 32-bit beats per read
 // fill a 16-byte cache line. Writes use two consecutive single-word commands.
 // The board ties DQM low. Partial writes merge the bytes of a preceding read.
 module i9_sdram #(
     parameter integer STARTUP_CYCLES = 5250,
-    parameter integer REFRESH_CYCLES = 300
+    parameter integer REFRESH_CYCLES = 300,
+    parameter integer CLOCK_KHZ = 25000
 ) (
     input wire clk, reset,
     input wire valid, write,
@@ -27,8 +28,15 @@ module i9_sdram #(
         CAS_WAIT=10, READ_LOW=11, READ_HIGH=12, MERGE=13, WRITE_CMD=14,
         WRITE_HIGH=15, COMPLETE=16, REF_PRE=17, REF_CMD=18, WAIT=19, READ_3=20;
     reg [4:0] state, after_wait;
-    reg [12:0] wait_count;
-    reg [8:0] refresh_age;
+    // Allow 21 ns for precharge and activate-to-column and 64 ns for refresh.
+    localparam integer ROW_DELAY = (21 * CLOCK_KHZ + 999999) / 1000000;
+    localparam integer PRE_DELAY = ROW_DELAY > 2 ? ROW_DELAY : 2;
+    localparam integer REF_DELAY_MIN = (64 * CLOCK_KHZ + 999999) / 1000000;
+    localparam integer REF_DELAY = REF_DELAY_MIN > 3 ? REF_DELAY_MIN : 3;
+    localparam integer WAIT_BITS = $clog2(STARTUP_CYCLES + 1);
+    localparam integer REFRESH_BITS = $clog2(REFRESH_CYCLES + 1);
+    reg [WAIT_BITS-1:0] wait_count;
+    reg [REFRESH_BITS-1:0] refresh_age;
     reg [3:0] row_open;
     reg [10:0] open_rows [0:3];
     reg [1:0] req_bank;
@@ -37,7 +45,7 @@ module i9_sdram #(
     reg [7:0] req_mask;
     reg req_write;
     reg [63:0] req_data;
-    wire refresh_due = refresh_age >= 9'(REFRESH_CYCLES);
+    wire refresh_due = refresh_age >= REFRESH_BITS'(REFRESH_CYCLES);
 
     assign ready = state == IDLE && !refresh_due && !reset;
     assign done = state == COMPLETE;
@@ -66,7 +74,7 @@ module i9_sdram #(
     always @(posedge clk) begin
         if (reset) begin
             state <= INIT;
-            wait_count <= 13'(STARTUP_CYCLES);
+            wait_count <= WAIT_BITS'(STARTUP_CYCLES);
             refresh_age <= 0;
             row_open <= 0;
         end else begin
@@ -75,13 +83,13 @@ module i9_sdram #(
             case (state)
                 INIT: begin state <= WAIT; after_wait <= INIT_PRE; end
                 INIT_PRE: begin
-                    state <= WAIT; wait_count <= 0; after_wait <= INIT_REF1;
+                    state <= WAIT; wait_count <= WAIT_BITS'(PRE_DELAY - 2); after_wait <= INIT_REF1;
                 end
                 INIT_REF1: begin
-                    state <= WAIT; wait_count <= 1; after_wait <= INIT_REF2;
+                    state <= WAIT; wait_count <= WAIT_BITS'(REF_DELAY - 2); after_wait <= INIT_REF2;
                 end
                 INIT_REF2: begin
-                    state <= WAIT; wait_count <= 1; after_wait <= INIT_MODE;
+                    state <= WAIT; wait_count <= WAIT_BITS'(REF_DELAY - 2); after_wait <= INIT_MODE;
                 end
                 INIT_MODE: begin
                     state <= WAIT; wait_count <= 1; after_wait <= IDLE;
@@ -102,12 +110,23 @@ module i9_sdram #(
                     else
                         state <= PRE_BANK;
                 end
-                // At 30 MHz one period exceeds tRP and tRCD.
-                PRE_BANK: state <= ACT_ROW;
+                PRE_BANK: if (ROW_DELAY == 1) begin
+                    state <= ACT_ROW;
+                end else begin
+                    state <= WAIT;
+                    wait_count <= WAIT_BITS'(ROW_DELAY - 2);
+                    after_wait <= ACT_ROW;
+                end
                 ACT_ROW: begin
                     row_open[req_bank] <= 1;
                     open_rows[req_bank] <= req_row;
-                    state <= req_write && (&req_mask) ? WRITE_CMD : READ_CMD;
+                    if (ROW_DELAY == 1) begin
+                        state <= req_write && (&req_mask) ? WRITE_CMD : READ_CMD;
+                    end else begin
+                        state <= WAIT;
+                        wait_count <= WAIT_BITS'(ROW_DELAY - 2);
+                        after_wait <= req_write && (&req_mask) ? WRITE_CMD : READ_CMD;
+                    end
                 end
                 READ_CMD: state <= CAS_WAIT;
                 CAS_WAIT: state <= READ_LOW;
@@ -131,11 +150,11 @@ module i9_sdram #(
                 COMPLETE: state <= IDLE;
                 REF_PRE: begin
                     row_open <= 0;
-                    state <= WAIT; wait_count <= 0; after_wait <= REF_CMD;
+                    state <= WAIT; wait_count <= WAIT_BITS'(PRE_DELAY - 2); after_wait <= REF_CMD;
                 end
                 REF_CMD: begin
                     refresh_age <= 0;
-                    state <= WAIT; wait_count <= 1; after_wait <= IDLE;
+                    state <= WAIT; wait_count <= WAIT_BITS'(REF_DELAY - 2); after_wait <= IDLE;
                 end
                 WAIT: if (wait_count == 0)
                     state <= after_wait;
