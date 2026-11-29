@@ -81,6 +81,10 @@ class Fetch(Model):
     s.in_flight = Register(
         RegisterInterface(Bits(1), True, False), reset_value=0)
     s.pc = Register(RegisterInterface(Bits(xlen), True, False), reset_value=0)
+    s.redirect_pending = Register(
+        RegisterInterface(Bits(1), enable=True), reset_value=0)
+    s.redirect_address = Register(
+        RegisterInterface(Bits(xlen), enable=True), reset_value=0)
 
     s.advance_f1 = Wire(1)
     s.advance_f0 = Wire(1)
@@ -91,24 +95,25 @@ class Fetch(Model):
                                                    s.take_call)
       s.advance_f0.v = not s.in_flight.read_data or s.drop_unit.drop_status_occurred or s.advance_f1
 
+    s.connect(s.redirect_address.write_call, s.check_redirect_redirect)
+    s.connect(s.redirect_address.write_data, s.check_redirect_target)
+
     @s.combinational
     def handle_redirect():
-      # Insert BTB here!
+      # Hold the target while the drop unit waits for the older response.
+      s.redirect_pending.write_call.v = s.check_redirect_redirect or s.advance_f0
+      s.redirect_pending.write_data.v = not s.advance_f0
       s.btb_read_key.v = s.pc.read_data
+      s.drop_unit.drop_call.v = s.check_redirect_redirect and s.in_flight.read_data
+      s.pc.write_call.v = s.advance_f0
       if s.check_redirect_redirect:
-        # drop if in flight
-        s.drop_unit.drop_call.v = s.in_flight.read_data
-        # the new PC is the target
         s.pc.write_data.v = s.check_redirect_target
-        s.pc.write_call.v = 1
+      elif s.redirect_pending.read_data:
+        s.pc.write_data.v = s.redirect_address.read_data
+      elif s.btb_read_valid and enable_btb:
+        s.pc.write_data.v = s.btb_read_value
       else:
-        s.drop_unit.drop_call.v = 0
-        # if we are issuing now, the new PC is just ilen_bytes more than the last one
-        if s.btb_read_valid and enable_btb:
-          s.pc.write_data.v = s.btb_read_value
-        else:
-          s.pc.write_data.v = s.pc.read_data + ilen_bytes
-        s.pc.write_call.v = s.advance_f0
+        s.pc.write_data.v = s.pc.read_data + ilen_bytes
 
     s.connect(s.in_flight.write_data, 1)
     s.connect(s.in_flight.write_call, s.advance_f0)
