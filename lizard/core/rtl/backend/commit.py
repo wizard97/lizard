@@ -160,7 +160,7 @@ class Commit(Model):
             count=5,
         ),
         MethodSpec(
-            'btb_clear',
+            'invalidate_predictor',
             args=None,
             rets=None,
             call=True,
@@ -242,7 +242,7 @@ class Commit(Model):
       s.cflow_commit_redirect_target.v = 0
 
       s.is_exception.v = 0
-      s.btb_clear_call.v = 0
+      s.invalidate_predictor_call.v = 0
 
       # The head is ready to commit
       if s.rob_remove:
@@ -260,7 +260,7 @@ class Commit(Model):
                 s.rob.peek_value.hdr_pc + ILEN_BYTES if
                 s.rob.peek_value.hdr_replay_next else s.rob.peek_value.hdr_pc)
           if s.rob.peek_value.hdr_fence:
-            s.btb_clear_call.v = 1
+            s.invalidate_predictor_call.v = 1
         else:
           s.cflow_commit_redirect.v = 1
           s.cflow_commit_redirect_target.v = s.exception_target

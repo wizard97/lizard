@@ -5,6 +5,8 @@ from lizard.util.rtl.drop_unit import DropUnit, DropUnitInterface
 from lizard.util.rtl.register import Register, RegisterInterface
 from lizard.mem.rtl.memory_bus import MemMsgType, MemMsgStatus
 from lizard.core.rtl.messages import FetchMsg, PipelineMsgStatus
+from lizard.core.rtl.frontend.branch_predictor.interface import BranchPredictorInterface
+from lizard.core.rtl.frontend.branch_predictor.metadata import BranchMetadataDecoder
 from lizard.msg.codes import ExceptionCode
 from lizard.config.general import *
 from lizard.util.rtl.pipeline_stage import PipelineStageInterface
@@ -47,18 +49,7 @@ class Fetch(Model):
             call=False,
             rdy=False,
         ),
-        MethodSpec(
-            'btb_read',
-            args={
-                'key': XLEN,
-            },
-            rets={
-                'value': XLEN,
-                'valid': Bits(1)
-            },
-            call=False,
-            rdy=False,
-        ),
+        BranchPredictorInterface()['predict_target'],
     )
 
     s.drop_unit = DropUnit(DropUnitInterface(s.MemMsg.resp))
@@ -103,21 +94,39 @@ class Fetch(Model):
       # Hold the target while the drop unit waits for the older response.
       s.redirect_pending.write_call.v = s.check_redirect_redirect or s.advance_f0
       s.redirect_pending.write_data.v = not s.advance_f0
-      s.btb_read_key.v = s.pc.read_data
+      s.predict_target_pc.v = s.pc.read_data
       s.drop_unit.drop_call.v = s.check_redirect_redirect and s.in_flight.read_data
       s.pc.write_call.v = s.advance_f0
       if s.check_redirect_redirect:
         s.pc.write_data.v = s.check_redirect_target
       elif s.redirect_pending.read_data:
         s.pc.write_data.v = s.redirect_address.read_data
-      elif s.btb_read_valid and enable_btb:
-        s.pc.write_data.v = s.btb_read_value
+      elif s.predict_target_valid and enable_btb:
+        s.pc.write_data.v = s.predict_target_target
       else:
         s.pc.write_data.v = s.pc.read_data + ilen_bytes
 
     s.connect(s.in_flight.write_data, 1)
     s.connect(s.in_flight.write_call, s.advance_f0)
     s.connect(s.peek_msg, s.fetch_msg.read_data)
+    s.require(BranchPredictorInterface()['observe_fetched_branch'])
+    s.branch_metadata = BranchMetadataDecoder()
+    s.connect(s.branch_metadata.decode_inst, s.inst_from_mem)
+    s.connect(s.predict_target_is_return, s.branch_metadata.decode_is_return)
+    s.connect(s.predict_target_jalr_imm_is_zero,
+              s.branch_metadata.decode_jalr_imm_is_zero)
+    s.connect(s.observe_fetched_branch_control_flow,
+              s.branch_metadata.decode_control_flow)
+    s.connect(s.observe_fetched_branch_conditional,
+              s.branch_metadata.decode_conditional)
+    s.connect(s.observe_fetched_branch_is_call, s.branch_metadata.decode_is_call)
+    s.connect(s.observe_fetched_branch_is_return,
+              s.branch_metadata.decode_is_return)
+
+    @s.combinational
+    def observe_instruction():
+      s.observe_fetched_branch_call.v = (
+          s.fetch_msg.write_call and s.drop_unit.output_data.stat == MemMsgStatus.OK)
 
     @s.combinational
     def handle_f1():

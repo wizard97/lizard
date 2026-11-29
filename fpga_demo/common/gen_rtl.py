@@ -160,6 +160,9 @@ else:
         cpu.oo_issue.iq.class_name: 'CompactingIssueQueue_0x17399ea35d5e509',
         cpu.oo_issue.iq.slots_[0].class_name: 'GenericIssueSlot_0x69651f5df44550c',
     }
+# Keep the Fetch module name used by the routed FPGA profiles.
+if not args.no_btb:
+    aliases[cpu.fetch.class_name] = 'Fetch_0x6047cd6b0e985b9d'
 stabilize_module_names(cpu, aliases, not args.prioritize_store_addresses)
 source = StringIO()
 verilog.translate(cpu, source)

@@ -43,8 +43,13 @@ MUL_NSTAGES = 4
 DIV_NSTEPS = 32
 USE_RADIX16_DIVIDER = False
 
-BTB_SIZE = 8
-ENABLE_BTB = int(BTB_SIZE != 0)
+ENABLE_BTB = 1
+BTB_INDEX_BITS = 3  # Eight entries in the stock core.
+DIRECTION_INDEX_BITS = 0
+HISTORY_BITS = 0
+HISTORY_CAPTURE_BITS = 0
+RAS_DEPTH = 0
+RAS_SNAPSHOT_BITS = 0
 
 # Memory pipe defaults for the stock core.
 LOAD_SLOTS = 1

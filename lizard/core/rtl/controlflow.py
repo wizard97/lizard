@@ -43,6 +43,13 @@ class ControlFlowManagerInterface(Interface):
                 rdy=False,
             ),
             MethodSpec(
+                'redirect_kind',
+                args=None,
+                rets={'branch': Bits(1), 'commit': Bits(1)},
+                call=False,
+                rdy=False,
+            ),
+            MethodSpec(
                 'check_kill',
                 args={},
                 rets={
@@ -184,6 +191,8 @@ class ControlFlowManager(Model):
     # Redirects caused by exceptions, traps, etc...
     s.commit_redirect_ = Wire(1)
     s.commit_redirect_target_ = Wire(xlen)
+    s.connect(s.redirect_kind_branch, s.branch_redirect_)
+    s.connect(s.redirect_kind_commit, s.commit_redirect_)
 
     # Note that these signals are guaranteed to be zero if register_call = 0
     s.register_success_ = Wire(1)

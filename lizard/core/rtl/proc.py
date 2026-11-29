@@ -6,8 +6,8 @@ from lizard.core.rtl.dataflow import DataFlowManager, DataFlowManagerInterface
 from lizard.core.rtl.memoryflow import MemoryFlowManager, MemoryFlowManagerInterface
 from lizard.core.rtl.memory_arbiter import MemoryControlSpec
 from lizard.core.rtl.csr_manager import CSRManager, CSRManagerInterface
-from lizard.util.rtl.cam import RandomReplacementCAM, CAMInterface
 from lizard.core.rtl.frontend.fetch import Fetch, FetchInterface
+from lizard.core.rtl.frontend.branch_predictor import BranchPredictor
 from lizard.core.rtl.frontend.decode import Decode, DecodeInterface
 from lizard.core.rtl.backend.rename import Rename, RenameInterface
 from lizard.core.rtl.backend.issue_selector import IssueSelector
@@ -152,7 +152,9 @@ class Proc(Model):
     s.connect_m(s.db_send, s.csr.debug_send)
 
     # BTB
-    s.btb = RandomReplacementCAM(CAMInterface(XLEN, XLEN), BTB_SIZE)
+    s.btb = BranchPredictor(
+        BTB_INDEX_BITS, DIRECTION_INDEX_BITS, HISTORY_BITS, RAS_DEPTH,
+        RAS_SNAPSHOT_BITS, HISTORY_CAPTURE_BITS)
 
     # Fetch
     s.fetch_interface = FetchInterface()
@@ -160,11 +162,16 @@ class Proc(Model):
     s.connect_m(s.mb_recv_0, s.fetch.mem_recv)
     s.connect_m(s.mb_send_0, s.fetch.mem_send)
     s.connect_m(s.cflow.check_redirect, s.fetch.check_redirect)
-    s.connect_m(s.btb.read, s.fetch.btb_read)
+    s.connect_m(s.btb.predict_target, s.fetch.predict_target)
+    s.connect_m(s.btb.observe_fetched_branch, s.fetch.observe_fetched_branch)
+    s.connect_m(s.btb.handle_redirect, s.cflow.redirect_kind, {
+        'branch': 'branch_redirect',
+        'commit': 'commit_redirect',
+    })
 
     # Decode
     s.decode_interface = DecodeInterface()
-    s.decode = Decode(s.decode_interface)
+    s.decode = Decode(s.decode_interface, RAS_DEPTH > 0)
     s.connect_m(s.decode.kill_notify, s.redirect_notifier.kill_notify)
     s.connect_m(s.fetch.peek, s.decode.in_peek)
     s.connect_m(s.fetch.take, s.decode.in_take)
@@ -260,7 +267,7 @@ class Proc(Model):
     s.connect_m(s.cflow.redirect, s.branch.cflow_redirect)
     s.connect_m(s.branch.in_peek, s.pipe_selector.branch_peek)
     s.connect_m(s.branch.in_take, s.pipe_selector.branch_take)
-    s.connect_m(s.btb.write, s.branch.btb_write)
+    s.connect_m(s.btb.report_resolved_branch, s.branch.report_resolved_branch)
 
     ## CSR
     s.csr_pipe_interface = CSRInterface()
@@ -337,9 +344,9 @@ class Proc(Model):
     s.connect_m(s.commit.store_data_available, s.mflow.store_data_available)
     s.connect_m(s.commit.read_csr, s.csr.read)
     s.connect_m(s.commit.write_csr, s.csr.write)
-    s.connect_m(s.commit.btb_clear, s.btb.clear)
+    s.connect_m(s.btb.invalidate_all, s.commit.invalidate_predictor)
     s.connect_m(s.commit.data_fence, s.data_fence)
-    s.connect_m(s.invalidate_instructions, s.commit.btb_clear)
+    s.connect_m(s.invalidate_instructions, s.commit.invalidate_predictor)
     s.connect_m(s.commit_status, s.commit.commit_status)
 
   def line_trace(s):
