@@ -3,6 +3,7 @@ from lizard.util.rtl.interface import Interface, UseInterface
 from lizard.util.rtl.method import MethodSpec
 from lizard.core.rtl.controlflow import ControlFlowManager, ControlFlowManagerInterface
 from lizard.core.rtl.dataflow import DataFlowManager, DataFlowManagerInterface
+from lizard.core.rtl.forwarder import Forwarder
 from lizard.core.rtl.memoryflow import MemoryFlowManager, MemoryFlowManagerInterface
 from lizard.core.rtl.csr_manager import CSRManager, CSRManagerInterface
 from lizard.util.rtl.cam import RandomReplacementCAM, CAMInterface
@@ -58,6 +59,8 @@ class Proc(Model):
   def __init__(s, interface, MemMsg):
     assert not ALU_ISSUE_TIME_WAKEUP or (NATIVE_CORE and COMPACT_ISSUE), (
         'Issue-time ALU wakeup requires the native compact queues.')
+    assert not BUFFERED_LOAD_FORWARDING or (NATIVE_CORE and COMPACT_ISSUE), (
+        'Buffered load forwarding requires the native compact queues.')
     UseInterface(s, interface)
     s.require(
         MethodSpec(
@@ -112,7 +115,8 @@ class Proc(Model):
     s.dflow_interface = DataFlowManagerInterface(
         XLEN, AREG_COUNT, PREG_COUNT, MAX_SPEC_DEPTH, STORE_QUEUE_SIZE,
         DFLOW_NUM_SRC_PORTS, DFLOW_NUM_DST_PORTS, DFLOW_NUM_IS_READY_PORTS,
-        DFLOW_NUM_FORWARD_PORTS, issue_time_wakeup=ALU_ISSUE_TIME_WAKEUP)
+        DFLOW_NUM_FORWARD_PORTS, issue_time_wakeup=ALU_ISSUE_TIME_WAKEUP,
+        buffered_load_forwarding=BUFFERED_LOAD_FORWARDING)
     s.dflow = DataFlowManager(s.dflow_interface, NATIVE_CORE)
     issue_num_updated_ports = s.dflow_interface.NumUpdatedPorts
 
@@ -278,7 +282,11 @@ class Proc(Model):
       s.alu = ReservedALU()
       s.connect_m(s.alu.reserve_result, s.oo_dispatch.reserve_result)
       s.connect_m(s.dflow.wake_next, s.alu.wake_next)
-      s.connect_m(s.dflow.forward, s.alu.forward)
+      if BUFFERED_LOAD_FORWARDING:
+        for port in range(DFLOW_NUM_FORWARD_PORTS):
+          s.connect_m(s.dflow.forward[port], s.alu.forward[port])
+      else:
+        s.connect_m(s.dflow.forward, s.alu.forward)
     else:
       s.alu = ALU()
       s.connect_m(s.dflow.forward[0], s.alu.forward)
@@ -362,8 +370,22 @@ class Proc(Model):
     s.connect_m(s.writeback_arbiter.csr_take, s.csr_pipe.take)
     s.connect_m(s.writeback_arbiter.branch_peek, s.branch.peek)
     s.connect_m(s.writeback_arbiter.branch_take, s.branch.take)
-    s.connect_m(s.writeback_arbiter.mem_peek, s.mem.peek)
-    s.connect_m(s.writeback_arbiter.mem_take, s.mem.take)
+    if BUFFERED_LOAD_FORWARDING:
+      # TaggedMem.peek exposes the registered completion. Reuse the standard
+      # forwarding adapter with its execution-stage input tied off.
+      s.load_forwarder = Forwarder()
+      s.connect(s.load_forwarder.in_forward_call, 0)
+      s.connect(s.load_forwarder.in_forward_tag, 0)
+      s.connect(s.load_forwarder.in_forward_value, 0)
+      s.connect_m(s.load_forwarder.in_peek, s.mem.peek)
+      s.connect_m(s.load_forwarder.in_take, s.mem.take)
+      s.connect_m(s.dflow.forward[DFLOW_NUM_FORWARD_PORTS],
+                  s.load_forwarder.forward)
+      s.connect_m(s.writeback_arbiter.mem_peek, s.load_forwarder.peek)
+      s.connect_m(s.writeback_arbiter.mem_take, s.load_forwarder.take)
+    else:
+      s.connect_m(s.writeback_arbiter.mem_peek, s.mem.peek)
+      s.connect_m(s.writeback_arbiter.mem_take, s.mem.take)
     s.connect_m(s.writeback_arbiter.m_pipe_peek, s.m_pipe.peek)
     s.connect_m(s.writeback_arbiter.m_pipe_take, s.m_pipe.take)
 

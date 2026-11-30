@@ -140,10 +140,12 @@ class Issue(Model):
     if NATIVE_CORE and COMPACT_ISSUE:
       if PRIORITIZE_STORE_ADDRESSES and set_ordered is IssueOrderedStores:
         s.iq = CompactIssueQueue(queue_interface, num_slots, False,
-                                 LATE_ISSUE_KILL, prioritize_ordered=True)
+                                 LATE_ISSUE_KILL, prioritize_ordered=True,
+                                 bypass_last_notification=BUFFERED_LOAD_FORWARDING)
       else:
         s.iq = CompactIssueQueue(queue_interface, num_slots,
-                                 set_ordered is IssueOutOfOrder, LATE_ISSUE_KILL)
+                                 set_ordered is IssueOutOfOrder, LATE_ISSUE_KILL,
+                                 bypass_last_notification=BUFFERED_LOAD_FORWARDING)
     else:
       s.iq = CompactingIssueQueue(queue_interface, make_kill, num_slots,
                                   bypass_ready)

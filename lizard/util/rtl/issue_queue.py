@@ -462,10 +462,10 @@ class CompactingIssueQueue(Model):
 class CompactIssueQueue(Model):
 
   def __init__(s, interface, num_slots, registered_credit, late_kill=False,
-               prioritize_ordered=False):
+               prioritize_ordered=False, bypass_last_notification=False):
     UseInterface(s, interface)
     last = num_slots - 1
-    notifications = s.interface.NumNotify
+    notifications = s.interface.NumNotify - int(bypass_last_notification)
     fields = s.interface.SlotType._bitfields
     src0_lo, src0_hi = fields['src0'].start, fields['src0'].stop
     src1_lo, src1_hi = fields['src1'].start, fields['src1'].stop
@@ -541,7 +541,6 @@ class CompactIssueQueue(Model):
             (s.payload[i][mask_lo:mask_hi] & s.kill_notify_msg.kill_mask) != 0)
         s.live[i].v = s.occupied[i] and not s.killed[i]
         s.resident[i].v = s.occupied[i] if s.late_kill else s.live[i]
-        s.ready[i].v = s.resident[i] and s.payload[i][rdy0] and s.payload[i][rdy1]
         s.ordered[i].v = s.payload[i][ordered_bit]
         s.slot[i].v = s.payload[i]
         s.slot[i][mask_lo:mask_hi].v = s.payload[i][mask_lo:mask_hi] & ~s.kill_notify_msg.clear_mask
@@ -552,6 +551,25 @@ class CompactIssueQueue(Model):
           s.selected[i][mask_lo:mask_hi].v = s.payload[i][mask_lo:mask_hi]
         s.next_payload[i].v = s.slot[j] if s.shift_in[i] else s.slot[i]
         s.issue[i].v = s.grant[i] and s.remove_call
+
+      if bypass_last_notification:
+
+        @s.combinational
+        def select_ready_with_bypass(i=i):
+          # The producer holds this value until normal writeback records
+          # readiness. Use this notification for selection in this cycle.
+          bypass0 = (s.notify_call[notifications] and
+                     s.notify_tag[notifications] == s.payload[i][src0_lo:src0_hi])
+          bypass1 = (s.notify_call[notifications] and
+                     s.notify_tag[notifications] == s.payload[i][src1_lo:src1_hi])
+          s.ready[i].v = (s.resident[i] and
+                         (s.payload[i][rdy0] or bypass0) and
+                         (s.payload[i][rdy1] or bypass1))
+      else:
+
+        @s.combinational
+        def select_ready(i=i):
+          s.ready[i].v = s.resident[i] and s.payload[i][rdy0] and s.payload[i][rdy1]
 
       if prioritize_ordered:
         # A store address may overtake older loads. Until those loads issue,
