@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Build the single-clock Lizard timing harness for the Efinix Ti375 C529 kit."""
+
+import argparse
+import math
+import os
+import re
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+
+
+TOP = "lizard_ti375_timing"
+DEVICE = "Ti375C529"
+NS = "http://www.efinixinc.com/enf_proj"
+SOURCES = ("proc.sv", "lizard_icache.sv", "lizard_dcache.sv", "lizard_cached.sv", f"{TOP}.sv")
+
+
+def write_project(path, version, seed):
+    ET.register_namespace("efx", NS)
+    project = ET.Element(f"{{{NS}}}project", name=TOP, sw_version=version)
+
+    def add(parent, tag, **attributes):
+        return ET.SubElement(parent, f"{{{NS}}}{tag}", attributes)
+
+    device = add(project, "device_info")
+    add(device, "family", name="Titanium")
+    add(device, "device", name=DEVICE)
+    add(device, "timing_model", name="C4")
+    design = add(project, "design_info", def_veri_version="verilog_2k", def_vhdl_version="vhdl_2008")
+    add(design, "top_module", name=TOP)
+    for source in SOURCES:
+        add(design, "design_file", name=source, version="default", library="default")
+    constraints = add(project, "constraint_info")
+    add(constraints, "sdc_file", name=f"{TOP}.sdc")
+    add(project, "misc_info")
+    add(project, "ip_info")
+    add(project, "synthesis", tool_name="efx_map")
+    route = add(project, "place_and_route", tool_name="efx_pnr")
+    add(route, "param", name="seed", value=str(seed), value_type="e_integer")
+    add(route, "param", name="placer_effort_level", value="2", value_type="e_option")
+    program = add(project, "bitstream_generation", tool_name="efx_pgm")
+    add(program, "param", name="mode", value="active", value_type="e_option")
+    add(program, "param", name="width", value="1", value_type="e_option")
+    ET.ElementTree(project).write(path, encoding="utf-8", xml_declaration=True)
+
+
+def configure_board(efinity):
+    pt_home = Path(os.environ.setdefault("EFXPT_HOME", str(efinity / "pt")))
+    sys.path.insert(0, str(pt_home / "bin"))
+    from api_service.design import DesignAPI
+
+    design = DesignAPI(True)
+    design.create(TOP, DEVICE, "./", overwrite=True)
+    design.create_input_clock_gpio("clk")
+    design.create_input_gpio("reset_n")
+    design.create_input_gpio("stimulus")
+    design.create_output_gpio("monitor")
+    design.set_iobank_voltage("2C", "1.8")
+    design.set_iobank_voltage("TL1_TL5", "3.3")
+    design.set_iobank_voltage("2B", "1.2")
+    design.set_iobank_voltage("BL2_BL3", "3.3")
+
+    # Development kit oscillator OSC3, pushbuttons SW3/SW4, and LED9.
+    for signal, resource, standard in (
+        ("clk", "GPIOT_P_36", "1.8_V_LVCMOS"),
+        ("reset_n", "GPIOL_52", "3.3_V_LVCMOS"),
+        ("stimulus", "GPIOT_P_19", "1.2_V_LVCMOS"),
+        ("monitor", "GPIOL_23", "3.3_V_LVCMOS"),
+    ):
+        design.assign_resource(signal, resource)
+        design.set_property(signal, "IO_STANDARD", standard)
+    design.set_property("clk", "IN_PIN", "clk")
+    design.set_property("reset_n", "PULL_OPTION", "WEAK_PULLUP")
+    design.set_property("stimulus", "PULL_OPTION", "WEAK_PULLUP")
+    if not design.check_design():
+        raise RuntimeError("Efinity rejected the board interface configuration")
+    design.generate(enable_bitstream=True)
+    design.save()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--proc", type=Path, required=True, help="Generated proc.sv")
+    parser.add_argument("--period-ns", type=float, default=20 / 3)
+    parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    if not math.isfinite(args.period_ns) or args.period_ns <= 0:
+        parser.error("--period-ns must be finite and positive")
+
+    efinity_home = os.environ.get("EFINITY_HOME")
+    if not efinity_home:
+        parser.error("Source Efinity's bin/setup.sh before running this script")
+    efinity = Path(efinity_home).resolve()
+    version_path = efinity / "scripts" / "sw_version.txt"
+    run_script = efinity / "scripts" / "efx_run.py"
+    if not version_path.is_file() or not run_script.is_file():
+        parser.error("EFINITY_HOME does not point to a complete Efinity installation")
+    version = version_path.read_text().splitlines()[0]
+
+    source_dir = Path(__file__).resolve().parent
+    out_dir = args.out.resolve()
+    proc = args.proc.resolve()
+    if not proc.is_file():
+        parser.error("--proc must point to generated RTL")
+    if out_dir == source_dir:
+        parser.error("--out must be a separate build directory")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    os.chdir(out_dir)
+    for name in SOURCES:
+        if name == "proc.sv":
+            # Efinity rejects bit-selects applied to a packed vector slice.
+            # Select the same bit directly for the two generated load-tag fields.
+            rtl = proc.read_text()
+            rtl = rtl.replace("mb_recv_msg[(71)-1:69][0]", "mb_recv_msg[69]")
+            rtl = rtl.replace("mb_send_msg[(64)-1:0][0]", "mb_send_msg[0]")
+            # PyMTL emits a backwards bridge for the two statically
+            # driven entries of the mixed combinational next_crossed array.
+            for index in re.findall(r"^  assign next_crossed\$(\d+) = (?!next_crossed\[).+;$", rtl, re.M):
+                going_backwards = rf"^  assign next_crossed\${index} = next_crossed\[\s*{int(index)}\];$"
+                rtl, count = re.subn(going_backwards,
+                    f"  assign next_crossed[{int(index)}] = next_crossed${index};", rtl, flags=re.M)
+                if count != 1:
+                    raise RuntimeError(f"Unexpected next_crossed bridge for index {index}")
+            Path(name).write_text(rtl)
+        elif name == "lizard_dcache.sv":
+            Path(name).write_text("`define LIZARD_EFX_BANKS\n" + (source_dir / name).read_text())
+        elif name == "lizard_cached.sv":
+            Path(name).write_text("`define LIZARD_NATIVE\n" + (source_dir / name).read_text())
+        else:
+            shutil.copyfile(source_dir / name, name)
+
+    write_project(Path(f"{TOP}.xml"), version, args.seed)
+    configure_board(efinity)
+    Path(f"{TOP}.sdc").write_text(
+        f"create_clock -name core -period {args.period_ns:.12g} [get_ports {{clk}}]\n"
+        "set_false_path -from [get_ports {reset_n stimulus}]\n"
+        "set_false_path -to [get_ports {monitor}]\n"
+    )
+    subprocess.run([sys.executable, str(run_script), f"{TOP}.xml", "--flow", "compile", "--map_opts", "max_threads=4", "--pnr_opts", "max_threads=4", "optimization_level=TIMING_3"], check=True)
+
+
+if __name__ == "__main__":
+    main()
