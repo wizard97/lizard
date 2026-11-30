@@ -70,7 +70,7 @@ of the forwarding path.
    the forwarder calls `Dataflow.forward(tag=p17, value=...)` on the
    dedicated load lane. This is combinational. The forwarder reads the
    LSU result register, which supplies the storage for the forwarding path.
-   [Core wiring](../lizard/core/rtl/proc.py#L354) ·
+   [Core wiring](../lizard/core/rtl/proc.py#L357) ·
    [Forwarder](../lizard/core/rtl/forwarder.py#L79)
 2. `Dataflow` publishes the destination tag and its valid bit on the last
    lane of `get_updated()`. Both `Issue` units connect that lane to their

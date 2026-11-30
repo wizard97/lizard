@@ -30,6 +30,10 @@ def stabilize_module_names(model, aliases, preserve_legacy_names,
         constructor_args['kwargs'].pop('types', None)
     if type(model).__name__ == 'MPipe':
         constructor_args.pop('config', None)
+    # Keep the fixed-priority module name used by the qualified i9 route.
+    if (type(model).__name__ == 'PipelineArbiter' and
+            not constructor_args.get('oldest_ready')):
+        constructor_args.pop('oldest_ready', None)
     if type(model).__name__ == 'Div':
         constructor_args.pop('radix16_divider', None)
         constructor_args.pop('divide_steps', None)
@@ -75,6 +79,10 @@ parser.add_argument('--no-btb', dest='enable_btb', action='store_const', const=0
 parser.add_argument('--i9-128-layout', action='store_true', default=False,
                     help='use the module names from the 128-entry i9 timing runs')
 parser.add_argument('--prioritize-store-addresses', action='store_true')
+writeback_policy = parser.add_mutually_exclusive_group()
+writeback_policy.add_argument('--oldest-ready-writeback', action='store_true')
+writeback_policy.add_argument('--fixed-priority-writeback',
+                            dest='oldest_ready_writeback', action='store_false')
 alu_wakeup = parser.add_mutually_exclusive_group()
 alu_wakeup.add_argument('--alu-issue-time-wakeup', action='store_true')
 alu_wakeup.add_argument('--no-alu-issue-time-wakeup', dest='alu_issue_time_wakeup',
