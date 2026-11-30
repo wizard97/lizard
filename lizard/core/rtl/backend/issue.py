@@ -4,7 +4,7 @@ from lizard.util.rtl.method import MethodSpec
 from lizard.util.rtl.issue_queue import AbstractIssueType, CompactingIssueQueue, IssueQueueInterface
 from lizard.util.rtl.pipeline_stage import PipelineStageInterface
 from lizard.bitutil import clog2
-from lizard.core.rtl.messages import RenameMsg, IssueMsg, PipelineMsgStatus, MemFunc
+from lizard.core.rtl.messages import DEFAULT_BACKEND_TYPES, PipelineMsgStatus, MemFunc
 from lizard.core.rtl.controlflow import KillType
 from lizard.config.general import *
 from lizard.util.rtl.types import Array
@@ -12,8 +12,8 @@ from lizard.util.rtl.types import Array
 
 class IssueInterface(Interface):
 
-  def __init__(s):
-    base = PipelineStageInterface(IssueMsg(), KillType(MAX_SPEC_DEPTH))
+  def __init__(s, types=DEFAULT_BACKEND_TYPES):
+    base = PipelineStageInterface(types.issue(), KillType(types.spec_nbits))
     super(IssueInterface, s).__init__(
         [
             MethodSpec(
@@ -32,12 +32,12 @@ class IssueInterface(Interface):
 
 class IssueSetOrdered(Interface):
 
-  def __init__(s):
+  def __init__(s, types=DEFAULT_BACKEND_TYPES):
     super(IssueSetOrdered, s).__init__([
         MethodSpec(
             'ordered',
             args={
-                'input': RenameMsg(),
+                'input': types.rename(),
             },
             rets={
                 'ret': Bits(1),
@@ -50,8 +50,8 @@ class IssueSetOrdered(Interface):
 
 class IssueOrderedStores(Model):
 
-  def __init__(s):
-    UseInterface(s, IssueSetOrdered())
+  def __init__(s, types=DEFAULT_BACKEND_TYPES):
+    UseInterface(s, IssueSetOrdered(types))
 
     @s.combinational
     def is_store():
@@ -60,15 +60,15 @@ class IssueOrderedStores(Model):
 
 class IssueInOrder(Model):
 
-  def __init__(s):
-    UseInterface(s, IssueSetOrdered())
+  def __init__(s, types=DEFAULT_BACKEND_TYPES):
+    UseInterface(s, IssueSetOrdered(types))
     s.connect(s.ordered_ret, 1)
 
 
 class IssueOutOfOrder(Model):
 
-  def __init__(s):
-    UseInterface(s, IssueSetOrdered())
+  def __init__(s, types=DEFAULT_BACKEND_TYPES):
+    UseInterface(s, IssueSetOrdered(types))
     s.connect(s.ordered_ret, 0)
 
 
@@ -80,7 +80,9 @@ class Issue(Model):
                num_slots,
                num_updated,
                set_ordered=IssueOutOfOrder,
-               prioritize_store_addresses=False):
+               prioritize_store_addresses=False,
+               buffered_load_forwarding=False,
+               types=DEFAULT_BACKEND_TYPES):
 
     UseInterface(s, interface)
     s.NumPregs = num_pregs
@@ -90,7 +92,7 @@ class Issue(Model):
         MethodSpec(
             'in_peek',
             args=None,
-            rets={'msg': RenameMsg()},
+            rets={'msg': types.rename()},
             call=False,
             rdy=True,
         ),
@@ -105,7 +107,7 @@ class Issue(Model):
         MethodSpec(
             'is_ready',
             args={
-                'tag': RenameMsg().rs1,
+                'tag': types.rename().rs1,
             },
             rets={
                 'ready': Bits(1),
@@ -118,18 +120,18 @@ class Issue(Model):
             'get_updated',
             args={},
             rets={
-                'tags': Array(PREG_IDX_NBITS, num_updated),
+                'tags': Array(types.preg_nbits, num_updated),
                 'valid': Array(1, num_updated),
             },
             call=False,
             rdy=False,
         ),
     )
-    preg_nbits = RenameMsg().rs1.nbits
-    branch_mask_nbits = RenameMsg().hdr_branch_mask.nbits
+    preg_nbits = types.rename().rs1.nbits
+    branch_mask_nbits = types.rename().hdr_branch_mask.nbits
 
     # TODO, Instead of opaque being OutMsg, remove rs1 and rs2 from message
-    SlotType = AbstractIssueType(preg_nbits, IssueMsg(), branch_mask_nbits)
+    SlotType = AbstractIssueType(preg_nbits, types.issue(), branch_mask_nbits)
 
     queue_interface = IssueQueueInterface(
         SlotType(), s.interface.KillArgType, num_updated, ordered=True)
@@ -137,10 +139,11 @@ class Issue(Model):
         queue_interface,
         num_slots,
         registered_credit=set_ordered is IssueOutOfOrder,
-        prioritize_ordered=prioritize_store_addresses)
+        prioritize_ordered=prioritize_store_addresses,
+        bypass_last_notification=buffered_load_forwarding)
 
     # Connect up ordered module
-    s.set_ordered = set_ordered()
+    s.set_ordered = set_ordered(types)
     s.connect(s.set_ordered.ordered_input, s.in_peek_msg)
 
     # Connect the notify signal
@@ -150,10 +153,10 @@ class Issue(Model):
 
     s.connect_m(s.iq.kill_notify, s.kill_notify)
 
-    s.renamed_ = Wire(RenameMsg())
+    s.renamed_ = Wire(types.rename())
     s.connect(s.renamed_, s.in_peek_msg)
 
-    s.iq_msg_in = Wire(IssueMsg())
+    s.iq_msg_in = Wire(types.issue())
     s.iq_slot_in = Wire(SlotType)
     s.accepted_ = Wire(1)
 

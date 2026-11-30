@@ -1,3 +1,7 @@
+from enum import Enum as _Enum
+
+import attr as _attr
+
 from pymtl import *
 from lizard.bitutil import clog2
 
@@ -7,50 +11,166 @@ ILEN = 32
 ILEN_BYTES = ILEN // 8
 
 CSR_SPEC_NBITS = 12
-
-NUM_ISSUE_SLOTS = 16
-NUM_MEM_ISSUE_SLOTS = 8
-ROB_SIZE = 32
-ROB_IDX_NBITS = clog2(ROB_SIZE)
-
 DECODED_IMM_LEN = 21
-
-RESET_VECTOR = Bits(XLEN, 0x200)
-
 AREG_COUNT = 32
 AREG_IDX_NBITS = clog2(AREG_COUNT)
-
-PREG_COUNT = 64
-PREG_IDX_NBITS = clog2(PREG_COUNT)
-INST_IDX_NBITS = ROB_IDX_NBITS
-
-MAX_SPEC_DEPTH = 2
-assert MAX_SPEC_DEPTH > 0
-SPEC_IDX_NBITS = clog2(MAX_SPEC_DEPTH)
-SPEC_MASK_NBITS = MAX_SPEC_DEPTH
-
-STORE_QUEUE_SIZE = 4
-STORE_IDX_NBITS = clog2(STORE_QUEUE_SIZE)
-MEM_MAX_SIZE = 8
-MEM_SIZE_NBITS = 4
-
 BIT32_MASK = Bits(32, 0xFFFFFFFF)
 
-# While mcause it a 64-bit register, it is only defined up to 16
-MCAUSE_NBITS = 4
+# Stock core defaults and the internal widths derived from them.
+DEFAULT_RESET_VECTOR = Bits(XLEN, 0x200)
+DEFAULT_MCAUSE_NBITS = 4  # Trap cause width in core messages.
+DEFAULT_MEM_MAX_SIZE = XLEN_BYTES
+DEFAULT_MEM_SIZE_NBITS = clog2(DEFAULT_MEM_MAX_SIZE + 1)
 
-MUL_NSTAGES = 4
-DIV_NSTEPS = 32
-USE_RADIX16_DIVIDER = False
+DEFAULT_ROB_SIZE = 32
+DEFAULT_INST_IDX_NBITS = clog2(DEFAULT_ROB_SIZE)
+DEFAULT_PREG_COUNT = 64
+DEFAULT_PREG_IDX_NBITS = clog2(DEFAULT_PREG_COUNT)
 
-ENABLE_BTB = 1
-BTB_INDEX_BITS = 3  # Eight entries in the stock core.
-DIRECTION_INDEX_BITS = 0
-HISTORY_BITS = 0
-HISTORY_CAPTURE_BITS = 0
-RAS_DEPTH = 0
-RAS_SNAPSHOT_BITS = 0
+DEFAULT_MAX_SPEC_DEPTH = 2
+DEFAULT_STORE_QUEUE_SIZE = 4
 
-# Memory pipe defaults for the stock core.
-LOAD_SLOTS = 1
-STORE_CREDITS = 2
+DEFAULT_MUL_NSTAGES = 4
+DEFAULT_DIV_NSTEPS = 32
+DEFAULT_USE_RADIX16_DIVIDER = False
+
+DEFAULT_NUM_ISSUE_SLOTS = 16
+DEFAULT_NUM_MEM_ISSUE_SLOTS = 8
+DEFAULT_LOAD_SLOTS = 1
+DEFAULT_STORE_CREDITS = 2
+DEFAULT_ENABLE_BTB = 1
+DEFAULT_BTB_INDEX_BITS = 3  # Eight entries in the stock core.
+DEFAULT_DIRECTION_INDEX_BITS = 0
+DEFAULT_HISTORY_BITS = 0
+DEFAULT_HISTORY_CAPTURE_BITS = 0
+DEFAULT_RAS_DEPTH = 0
+DEFAULT_RAS_SNAPSHOT_BITS = 0
+
+
+@_attr.s(frozen=True)
+class ProcConfig(object):
+  """Select per-core options at elaboration time.
+
+  Pass this config into Proc to select an independent core instance.
+  """
+
+  # Issue entries for ALU, branch, CSR, multiply/divide, and store data.
+  integer_issue_slots = _attr.ib(default=DEFAULT_NUM_ISSUE_SLOTS)
+
+  # Issue entries for loads and store addresses.
+  memory_issue_slots = _attr.ib(default=DEFAULT_NUM_MEM_ISSUE_SLOTS)
+
+  # Number of tagged load slots in the LSU.
+  load_slots = _attr.ib(default=DEFAULT_LOAD_SLOTS)
+
+  # Maximum number of committed stores awaiting memory acknowledgment.
+  store_credits = _attr.ib(default=DEFAULT_STORE_CREDITS)
+
+  # Let ready store addresses issue ahead of older loads.
+  prioritize_store_addresses = _attr.ib(default=False)
+
+  # Announce the ALU destination when dispatch reserves result capacity.
+  alu_issue_time_wakeup = _attr.ib(default=False)
+
+  # Wake dependents and forward registered load data before writeback.
+  buffered_load_forwarding = _attr.ib(default=False)
+
+  # Allow fetch to redirect to a valid predicted target.
+  enable_btb = _attr.ib(default=DEFAULT_ENABLE_BTB)
+
+  # Log2 of the number of entries in the tagged BTB.
+  btb_index_bits = _attr.ib(default=DEFAULT_BTB_INDEX_BITS)
+
+  # Log2 of the direction counter count. Zero disables direction prediction.
+  direction_index_bits = _attr.ib(default=DEFAULT_DIRECTION_INDEX_BITS)
+
+  # Number of past conditional outcomes XORed into the direction index.
+  history_bits = _attr.ib(default=DEFAULT_HISTORY_BITS)
+
+  # Log2 of the table that saves prediction indices for training.
+  # Zero uses the direction counter table's index width.
+  history_capture_bits = _attr.ib(default=DEFAULT_HISTORY_CAPTURE_BITS)
+
+  # Number of return addresses held in the stack. Zero disables the stack.
+  ras_depth = _attr.ib(default=DEFAULT_RAS_DEPTH)
+
+  # Log2 of the number of stack snapshots available for redirect recovery.
+  ras_snapshot_bits = _attr.ib(default=DEFAULT_RAS_SNAPSHOT_BITS)
+
+  # Number of entries in the reorder buffer.
+  rob_size = _attr.ib(default=DEFAULT_ROB_SIZE)
+
+  # Number of physical registers available to the renamer.
+  physical_registers = _attr.ib(default=DEFAULT_PREG_COUNT)
+
+  # Number of branches that can have live speculation checkpoints.
+  speculation_depth = _attr.ib(default=DEFAULT_MAX_SPEC_DEPTH)
+
+  # Number of store IDs available for tracking store addresses and data.
+  store_queue_size = _attr.ib(default=DEFAULT_STORE_QUEUE_SIZE)
+
+  # Number of pipeline stages in the multiplier.
+  multiply_stages = _attr.ib(default=DEFAULT_MUL_NSTAGES)
+
+  # Select the radix-16 divider.
+  radix16_divider = _attr.ib(default=DEFAULT_USE_RADIX16_DIVIDER)
+
+  # Iteration count for the non-restoring divider.
+  divide_steps = _attr.ib(default=DEFAULT_DIV_NSTEPS)
+
+  @property
+  def inst_idx_nbits(self):
+    return clog2(self.rob_size)
+
+  @property
+  def preg_idx_nbits(self):
+    return clog2(self.physical_registers)
+
+  @property
+  def spec_idx_nbits(self):
+    return clog2(self.speculation_depth)
+
+  @property
+  def store_idx_nbits(self):
+    return clog2(self.store_queue_size)
+
+
+class CoreProfile(_Enum):
+  """Named core profiles for the supported build targets."""
+
+  FPGA_SMALL = 1
+  FPGA_LARGE = 2
+  ASIC_LARGE = 3
+
+
+_ASIC_LARGE_CONFIG = ProcConfig()
+_FPGA_SMALL_CONFIG = _attr.evolve(
+    _ASIC_LARGE_CONFIG,
+    integer_issue_slots=6,
+    memory_issue_slots=3,
+    load_slots=2,
+    btb_index_bits=7,
+    direction_index_bits=8,
+    history_bits=2,
+    history_capture_bits=5,
+    ras_depth=4,
+    ras_snapshot_bits=4,
+    rob_size=8,
+    physical_registers=40,
+    store_queue_size=8,
+    multiply_stages=2,
+    radix16_divider=True)
+
+_DEFAULT_CONFIGS = {
+    CoreProfile.FPGA_SMALL: _FPGA_SMALL_CONFIG,
+    CoreProfile.FPGA_LARGE: _attr.evolve(
+        _FPGA_SMALL_CONFIG,
+        alu_issue_time_wakeup=True,
+        buffered_load_forwarding=True),
+    CoreProfile.ASIC_LARGE: _ASIC_LARGE_CONFIG,
+}
+
+
+def DefaultConfig(profile):
+  """Return the frozen core configuration for a build profile."""
+  return _DEFAULT_CONFIGS[profile]

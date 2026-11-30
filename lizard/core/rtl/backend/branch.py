@@ -5,26 +5,26 @@ from lizard.util.rtl.method import MethodSpec
 from lizard.util.rtl.comparator import Comparator, ComparatorInterface, CMPFunc
 from lizard.util.rtl.lookup_table import LookupTable, LookupTableInterface
 from lizard.bitutil import clog2
-from lizard.core.rtl.messages import DispatchMsg, ExecuteMsg, BranchType, OpClass
+from lizard.core.rtl.messages import DEFAULT_BACKEND_TYPES, BranchType, OpClass
 from lizard.util.rtl.pipeline_stage import gen_stage, StageInterface, DropControllerInterface
 from lizard.core.rtl.kill_unit import PipelineKillDropController
 from lizard.core.rtl.controlflow import KillType
 from lizard.config.general import *
 
 
-def BranchInterface():
-  return StageInterface(DispatchMsg(), ExecuteMsg())
+def BranchInterface(types=DEFAULT_BACKEND_TYPES):
+  return StageInterface(types.dispatch(), types.execute())
 
 
 class BranchStage(Model):
 
   def __init__(s, branch_interface):
     UseInterface(s, branch_interface)
-    imm_len = DispatchMsg().imm.nbits
+    imm_len = s.interface.In.imm.nbits
     data_len = XLEN
-    spec_idx_len = DispatchMsg().hdr_spec.nbits
-    seq_idx_nbits = DispatchMsg().hdr_seq.nbits
-    speculative_mask_nbits = DispatchMsg().hdr_branch_mask.nbits
+    spec_idx_len = s.interface.In.hdr_spec.nbits
+    seq_idx_nbits = s.interface.In.hdr_seq.nbits
+    speculative_mask_nbits = s.interface.In.hdr_branch_mask.nbits
 
     s.require(
         MethodSpec(
@@ -46,7 +46,7 @@ class BranchStage(Model):
     s.connect(s.process_accepted, 1)
 
     s.cmp_ = Comparator(ComparatorInterface(data_len))
-    s.msg_ = Wire(DispatchMsg())
+    s.msg_ = Wire(s.interface.In)
     s.msg_imm_ = Wire(imm_len)
     s.imm_ = Wire(data_len)
 
@@ -63,7 +63,7 @@ class BranchStage(Model):
         BranchType.BRANCH_TYPE_GE: CMPFunc.CMP_GE,
     }
     s.op_lut_ = LookupTable(
-        LookupTableInterface(DispatchMsg().branch_msg_type_.nbits,
+        LookupTableInterface(s.interface.In.branch_msg_type_.nbits,
                              CMPFunc.bits), OP_LUT_MAP)
 
     # Connect to disptach get method
@@ -136,10 +136,10 @@ class BranchStage(Model):
     return s.process_in_.hdr_seq.hex()[2:]
 
 
-def BranchDropController():
+def BranchDropController(stage_interface):
+  out = stage_interface.Out
   return PipelineKillDropController(
-      DropControllerInterface(ExecuteMsg(), ExecuteMsg(),
-                              KillType(MAX_SPEC_DEPTH)))
+      DropControllerInterface(out, out, KillType(out.hdr_branch_mask.nbits)))
 
 
-Branch = gen_stage(BranchStage, BranchDropController)
+Branch = gen_stage(BranchStage, BranchDropController, drop_from_stage=True)

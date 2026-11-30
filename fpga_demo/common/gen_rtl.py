@@ -3,12 +3,14 @@
 from __future__ import print_function
 
 import argparse
+import json
 import re
 from StringIO import StringIO
 
+import attr
+
 from pymtl.tools.translation import verilog
 
-from lizard.bitutil import clog2
 from lizard.config import general
 
 
@@ -19,6 +21,19 @@ def stabilize_module_names(model, aliases, preserve_legacy_names,
         selected, used = {}, set()
     old_hash = model.to_hash
     stable_hash = re.sub(r"(?<= at )0x[0-9a-f]+(?=>)", "<address>", old_hash)
+    # Layout objects specialize PyMTL modules. Retain the established names in
+    # the single-core FPGA flows, with distinct suffixes for collisions.
+    module, serialized = stable_hash.split(' ', 1)
+    constructor_args = json.loads(serialized)
+    constructor_args.pop('types', None)
+    if 'kwargs' in constructor_args:
+        constructor_args['kwargs'].pop('types', None)
+    if type(model).__name__ == 'MPipe':
+        constructor_args.pop('config', None)
+    if type(model).__name__ == 'Div':
+        constructor_args.pop('radix16_divider', None)
+        constructor_args.pop('divide_steps', None)
+    stable_hash = '{} {}'.format(module, json.dumps(constructor_args, sort_keys=True))
     if preserve_legacy_names:
         stable_hash = re.sub(
             r', "(?:prioritize_ordered|prioritize_store_addresses|seq_nbits)": (?:false|0)(?=[,}])',
@@ -44,77 +59,64 @@ def stabilize_module_names(model, aliases, preserve_legacy_names,
         stabilize_module_names(child, aliases, preserve_legacy_names, selected, used)
 
 
-parser = argparse.ArgumentParser()
-parser.add_argument('--issue', type=int, default=16)
-parser.add_argument('--mem-issue', type=int, default=8)
-parser.add_argument('--pregs', type=int, default=64)
-parser.add_argument('--rob', type=int, default=32)
-parser.add_argument('--no-btb', action='store_true')
-parser.add_argument('--native', action='store_true')
-parser.add_argument('--i9-128-layout', action='store_true',
-                    help='use the module names from the 128-entry i9 timing runs')
-parser.add_argument('--compact-issue', action='store_true')
-parser.add_argument('--late-issue-kill', action='store_true')
-parser.add_argument('--address-pipe', action='store_true')
-parser.add_argument('--prioritize-store-addresses', action='store_true')
-parser.add_argument('--alu-issue-time-wakeup', action='store_true')
-parser.add_argument('--btb-bits', type=int, default=6)
-parser.add_argument('--direction-bits', type=int, default=8)
-parser.add_argument('--history-bits', type=int, default=2)
-parser.add_argument('--history-capture-bits', type=int, default=0)
-parser.add_argument('--ras-depth', type=int, choices=(0, 2, 4, 8), default=4)
-parser.add_argument('--ras-snapshot-bits', type=int, default=5)
-parser.add_argument('--stores', type=int, default=4)
-parser.add_argument('--store-credits', type=int, default=2)
-parser.add_argument('--load-slots', type=int, choices=(1, 2, 4), default=2)
-parser.add_argument('--spec', type=int, default=2)
-parser.add_argument('--multiply-stages', type=int, choices=(1, 2, 4), default=1)
-parser.add_argument('--div-cycles', type=int, choices=(32, 64), default=32)
-args = parser.parse_args()
-if args.issue < 2 or args.mem_issue < 2 or args.rob < 2 or args.rob & (args.rob - 1):
-    parser.error('Use at least two slots per queue and a power-of-two ROB.')
-if args.pregs < 33:
-    parser.error('At least one spare physical register is required.')
-general.NUM_ISSUE_SLOTS = args.issue
-general.NUM_MEM_ISSUE_SLOTS = args.mem_issue
-general.ROB_SIZE = args.rob
-general.PREG_COUNT = args.pregs
-general.PREG_IDX_NBITS = clog2(args.pregs)
-general.ROB_IDX_NBITS = general.INST_IDX_NBITS = clog2(args.rob)
-general.ENABLE_BTB = int(not args.no_btb)
-general.DIV_NSTEPS = args.div_cycles
-if args.native:
-    if not (1 <= args.btb_bits <= 12 and 0 <= args.direction_bits <= 12 and
-            0 <= args.history_bits <= args.direction_bits and
-            0 <= args.history_capture_bits <= args.direction_bits and
-            1 <= args.ras_snapshot_bits <= 10):
-        parser.error('Invalid branch predictor widths.')
-    if not (1 <= args.store_credits <= args.stores and
-            args.stores >= 2 and not args.stores & (args.stores - 1) and
-            args.spec >= 2 and not args.spec & (args.spec - 1)):
-        parser.error('Use power-of-two store tracking and speculation depths.')
-    general.NATIVE_CORE = True
-    general.USE_RADIX16_DIVIDER = True
-    if args.late_issue_kill and not args.compact_issue:
-        parser.error('Late issue squash handling requires the compact issue queues.')
-    general.COMPACT_ISSUE = args.compact_issue
-    general.LATE_ISSUE_KILL = args.late_issue_kill
-    general.ADDRESS_PIPE = args.address_pipe
-    general.MUL_NSTAGES = args.multiply_stages
-    general.BTB_INDEX_BITS = args.btb_bits
-    general.DIRECTION_INDEX_BITS = args.direction_bits
-    general.HISTORY_BITS = args.history_bits
-    general.HISTORY_CAPTURE_BITS = args.history_capture_bits
-    general.RAS_DEPTH = args.ras_depth
-    general.RAS_SNAPSHOT_BITS = args.ras_snapshot_bits
-    general.STORE_QUEUE_SIZE = args.stores
-    general.STORE_IDX_NBITS = clog2(args.stores)
-    general.STORE_CREDITS = args.store_credits
-    general.LOAD_SLOTS = args.load_slots
-    general.MAX_SPEC_DEPTH = general.SPEC_MASK_NBITS = args.spec
-    general.SPEC_IDX_NBITS = clog2(args.spec)
+PROFILES = {
+    'fpga-small': general.CoreProfile.FPGA_SMALL,
+    'fpga-large': general.CoreProfile.FPGA_LARGE,
+    'asic-large': general.CoreProfile.ASIC_LARGE,
+}
 
-# These modules capture the configured widths when imported.
+parser = argparse.ArgumentParser(argument_default=argparse.SUPPRESS)
+parser.add_argument('--profile', choices=sorted(PROFILES), default='asic-large')
+parser.add_argument('--issue', dest='integer_issue_slots', type=int)
+parser.add_argument('--mem-issue', dest='memory_issue_slots', type=int)
+parser.add_argument('--pregs', dest='physical_registers', type=int)
+parser.add_argument('--rob', dest='rob_size', type=int)
+parser.add_argument('--no-btb', dest='enable_btb', action='store_const', const=0)
+parser.add_argument('--i9-128-layout', action='store_true', default=False,
+                    help='use the module names from the 128-entry i9 timing runs')
+parser.add_argument('--prioritize-store-addresses', action='store_true')
+alu_wakeup = parser.add_mutually_exclusive_group()
+alu_wakeup.add_argument('--alu-issue-time-wakeup', action='store_true')
+alu_wakeup.add_argument('--no-alu-issue-time-wakeup', dest='alu_issue_time_wakeup',
+                        action='store_false')
+load_forwarding = parser.add_mutually_exclusive_group()
+load_forwarding.add_argument('--buffered-load-forwarding', action='store_true')
+load_forwarding.add_argument('--no-buffered-load-forwarding',
+                             dest='buffered_load_forwarding',
+                             action='store_false')
+parser.add_argument('--btb-bits', dest='btb_index_bits', type=int)
+parser.add_argument('--direction-bits', dest='direction_index_bits', type=int)
+parser.add_argument('--history-bits', type=int)
+parser.add_argument('--history-capture-bits', type=int)
+parser.add_argument('--ras-depth', type=int, choices=(0, 2, 4, 8))
+parser.add_argument('--ras-snapshot-bits', type=int)
+parser.add_argument('--stores', dest='store_queue_size', type=int)
+parser.add_argument('--store-credits', type=int)
+parser.add_argument('--load-slots', type=int, choices=(1, 2, 4))
+parser.add_argument('--spec', dest='speculation_depth', type=int)
+parser.add_argument('--multiply-stages', type=int, choices=(1, 2, 4))
+
+overrides = vars(parser.parse_args())
+profile = PROFILES[overrides.pop('profile')]
+i9_128_layout = overrides.pop('i9_128_layout')
+config = attr.evolve(general.DefaultConfig(profile), **overrides)
+if (config.integer_issue_slots < 2 or config.memory_issue_slots < 2 or
+        config.rob_size < 2 or config.rob_size & (config.rob_size - 1)):
+    parser.error('Use at least two slots per queue and a power-of-two ROB.')
+if config.physical_registers < 33:
+    parser.error('At least one spare physical register is required.')
+if not (1 <= config.btb_index_bits <= 12 and 0 <= config.direction_index_bits <= 12 and
+        0 <= config.history_bits <= config.direction_index_bits and
+        0 <= config.history_capture_bits <= config.direction_index_bits and
+        int(bool(config.ras_depth)) <= config.ras_snapshot_bits <= 10):
+    parser.error('Invalid branch predictor widths.')
+if not (1 <= config.store_credits <= config.store_queue_size and
+        config.store_queue_size >= 2 and
+        not config.store_queue_size & (config.store_queue_size - 1) and
+        config.speculation_depth >= 2 and
+        not config.speculation_depth & (config.speculation_depth - 1)):
+    parser.error('Use power-of-two store tracking and speculation depths.')
+
 from lizard.core.rtl.proc import Proc, ProcInterface
 from lizard.mem.rtl.memory_bus import MemoryBusInterface
 
@@ -132,40 +134,27 @@ for msg, layout in (
 ):
     assert {name: (field.start, field.stop) for name, field in msg.bitfields.items()} == layout
 
-cpu = Proc(ProcInterface(), bus.MemMsg,
-           prioritize_store_addresses=args.prioritize_store_addresses,
-           alu_issue_time_wakeup=args.alu_issue_time_wakeup)
+cpu = Proc(ProcInterface(), bus.MemMsg, config)
 cpu.explicit_modulename = 'proc'
 cpu.elaborate()
 # PyMTL hashes the address of callable constructor arguments into module names.
 # Pin those names to the names used for synthesis and routing.
-if args.native and args.i9_128_layout:
+if i9_128_layout:
     aliases = {
         cpu.alu.class_name: 'ForwardingPipelineStage_0x440c0812293ca5e',
         cpu.m_pipe.mult.class_name: 'PipelineWrapper_0x208f06f0f43b8631',
         cpu.commit.rob.class_name: 'ReorderBuffer_0x52b5b9e0f44408ef',
     }
-elif args.native:
+else:
     aliases = {
         cpu.alu.class_name: 'ForwardingPipelineStage_0x41c449c7e12624d1',
         cpu.m_pipe.mult.class_name: 'PipelineWrapper_0x24ce8a7c43067f06',
         cpu.commit.rob.class_name: 'ReorderBuffer_0x5fa481b1e0a307be',
     }
-else:
-    aliases = {
-        cpu.alu.class_name: 'ForwardingPipelineStage_0x3bdff727d5a46551',
-        cpu.m_pipe.mult.class_name: 'PipelineWrapper_0x65963fdc5e433f04',
-        cpu.io_issue.iq.class_name: 'CompactingIssueQueue_0x5432e55168c8a13e',
-        cpu.io_issue.iq.slots_[0].class_name: 'GenericIssueSlot_0x39c0659d8da1491b',
-        cpu.mem.class_name: 'PipelineWrapper_0x36e71933db16ed45',
-        cpu.commit.rob.class_name: 'ReorderBuffer_0x4492a7f4fb154f35',
-        cpu.oo_issue.iq.class_name: 'CompactingIssueQueue_0x17399ea35d5e509',
-        cpu.oo_issue.iq.slots_[0].class_name: 'GenericIssueSlot_0x69651f5df44550c',
-    }
 # Keep the Fetch module name used by the routed FPGA profiles.
-if not args.no_btb:
+if config.enable_btb:
     aliases[cpu.fetch.class_name] = 'Fetch_0x6047cd6b0e985b9d'
-stabilize_module_names(cpu, aliases, not args.prioritize_store_addresses)
+stabilize_module_names(cpu, aliases, not config.prioritize_store_addresses)
 source = StringIO()
 verilog.translate(cpu, source)
 # Match upstream gen_verilog.py's SystemVerilog conversion.

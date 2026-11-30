@@ -1,7 +1,7 @@
 from pymtl import *
 from lizard.bitutil.bit_struct_generator import *
 from lizard.config.general import *
-from lizard.core.rtl.messages import MFunc, MVariant, DispatchMsg, ExecuteMsg, MMsg
+from lizard.core.rtl.messages import DEFAULT_BACKEND_TYPES, MFunc, MVariant, MMsg
 from lizard.util.rtl.interface import UseInterface
 from lizard.util.rtl.pipeline_stage import DropControllerInterface, PipelineStageInterface
 from lizard.util.rtl.killable_pipeline_wrapper import InputPipelineAdapterInterface, OutputPipelineAdapterInterface, PipelineWrapper
@@ -84,14 +84,14 @@ class MultInternal(Model):
     s.connect(s.peek_msg, s.multiplier.peek_res)
 
 
-def MultInputPipelineAdapterInterface():
-  return InputPipelineAdapterInterface(DispatchMsg(), MultIn(), ExecuteMsg())
+def MultInputPipelineAdapterInterface(types=DEFAULT_BACKEND_TYPES):
+  return InputPipelineAdapterInterface(types.dispatch(), MultIn(), types.execute())
 
 
 class MultInputPipelineAdapter(Model):
 
-  def __init__(s):
-    UseInterface(s, MultInputPipelineAdapterInterface())
+  def __init__(s, types=DEFAULT_BACKEND_TYPES):
+    UseInterface(s, MultInputPipelineAdapterInterface(types))
 
     s.connect(s.split_internal_in.a, s.split_in_.rs1)
     s.connect(s.split_internal_in.b, s.split_in_.rs2)
@@ -109,14 +109,14 @@ class MultInputPipelineAdapter(Model):
       s.split_kill_data.areg_d.v = s.split_in_.areg_d
 
 
-def MultOutputPipelineAdapterInterface():
-  return OutputPipelineAdapterInterface(MultOut(), ExecuteMsg(), ExecuteMsg())
+def MultOutputPipelineAdapterInterface(types=DEFAULT_BACKEND_TYPES):
+  return OutputPipelineAdapterInterface(MultOut(), types.execute(), types.execute())
 
 
 class MultOutputPipelineAdapter(Model):
 
-  def __init__(s):
-    UseInterface(s, MultOutputPipelineAdapterInterface())
+  def __init__(s, types=DEFAULT_BACKEND_TYPES):
+    UseInterface(s, MultOutputPipelineAdapterInterface(types))
 
     s.out_temp = Wire(s.interface.Out)
     s.out_mmsg = Wire(MMsg())
@@ -148,21 +148,21 @@ class MultOutputPipelineAdapter(Model):
     s.connect(s.fuse_out, s.out_temp)
 
 
-def MultDropController():
+def MultDropController(types=DEFAULT_BACKEND_TYPES):
   return PipelineKillDropController(
-      DropControllerInterface(ExecuteMsg(), ExecuteMsg(),
-                              KillType(MAX_SPEC_DEPTH)))
+      DropControllerInterface(types.execute(), types.execute(),
+                              KillType(types.spec_nbits)))
 
 
-def MultInterface():
-  return PipelineStageInterface(ExecuteMsg(), KillType(MAX_SPEC_DEPTH))
+def MultInterface(types=DEFAULT_BACKEND_TYPES):
+  return PipelineStageInterface(types.execute(), KillType(types.spec_nbits))
 
 
-def Mult():
+def Mult(num_stages=DEFAULT_MUL_NSTAGES, types=DEFAULT_BACKEND_TYPES):
 
   def make_internal():
-    return MultInternal(MUL_NSTAGES)
+    return MultInternal(num_stages)
 
-  return PipelineWrapper(MultInterface(), MUL_NSTAGES, MultInputPipelineAdapter,
+  return PipelineWrapper(MultInterface(types), num_stages, MultInputPipelineAdapter,
                          make_internal, MultOutputPipelineAdapter,
-                         MultDropController)
+                         MultDropController, types=types)

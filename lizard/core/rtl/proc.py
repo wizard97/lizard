@@ -3,6 +3,7 @@ from lizard.util.rtl.interface import Interface, UseInterface
 from lizard.util.rtl.method import MethodSpec
 from lizard.core.rtl.controlflow import ControlFlowManager, ControlFlowManagerInterface
 from lizard.core.rtl.dataflow import DataFlowManager, DataFlowManagerInterface
+from lizard.core.rtl.forwarder import Forwarder
 from lizard.core.rtl.memoryflow import MemoryFlowManager, MemoryFlowManagerInterface
 from lizard.core.rtl.memory_arbiter import MemoryControlSpec
 from lizard.core.rtl.csr_manager import CSRManager, CSRManagerInterface
@@ -24,7 +25,7 @@ from lizard.core.rtl.backend.m_pipe import MPipe
 from lizard.core.rtl.pipeline_arbiter import PipelineArbiter, PipelineArbiterInterface
 from lizard.core.rtl.backend.writeback import Writeback, WritebackInterface
 from lizard.core.rtl.backend.commit import Commit, CommitInterface, CommitStatusSpec, DataFenceSpec
-from lizard.core.rtl.messages import ExecuteMsg
+from lizard.core.rtl.messages import BackendTypes
 from lizard.core.rtl.kill_unit import KillNotifier, RedirectNotifier
 from lizard.util import line_block
 from lizard.util.line_block import Divider, LineBlock
@@ -56,21 +57,10 @@ class Proc(Model):
   8. Commit: Reorder the instruction in a ROB and retire then when they reach the head
   """
 
-  def __init__(s,
-               interface,
-               MemMsg,
-               load_slots=LOAD_SLOTS,
-               store_credits=STORE_CREDITS,
-               prioritize_store_addresses=False,
-               alu_issue_time_wakeup=False):
-    """Build the core with the selected memory and issue pipeline options.
-
-    ``load_slots`` limits outstanding tagged loads. ``store_credits`` limits
-    committed stores waiting for a memory acknowledgment. Store-address
-    priority lets a ready store address issue ahead of older loads.
-    ``alu_issue_time_wakeup`` lets dispatch announce a destination as soon
-    as it has reserved space for the ALU result.
-    """
+  def __init__(s, interface, MemMsg, config=None):
+    if config is None:
+      config = ProcConfig()
+    types = BackendTypes(config)
     UseInterface(s, interface)
     s.require(
         DataFenceSpec(),
@@ -125,20 +115,21 @@ class Proc(Model):
     DFLOW_NUM_SRC_PORTS = 2
     DFLOW_NUM_DST_PORTS = 1
     DFLOW_NUM_IS_READY_PORTS = 4
-    DFLOW_NUM_FORWARD_PORTS = ALU_RESULT_SLOTS + 1 if alu_issue_time_wakeup else 1
+    DFLOW_NUM_FORWARD_PORTS = ALU_RESULT_SLOTS + 1 if config.alu_issue_time_wakeup else 1
     s.dflow_interface = DataFlowManagerInterface(
-        XLEN, AREG_COUNT, PREG_COUNT, MAX_SPEC_DEPTH, STORE_QUEUE_SIZE,
-        DFLOW_NUM_SRC_PORTS, DFLOW_NUM_DST_PORTS, DFLOW_NUM_IS_READY_PORTS,
-        DFLOW_NUM_FORWARD_PORTS, issue_time_wakeup=alu_issue_time_wakeup)
+        XLEN, AREG_COUNT, config.physical_registers, config.speculation_depth,
+        config.store_queue_size, DFLOW_NUM_SRC_PORTS, DFLOW_NUM_DST_PORTS,
+        DFLOW_NUM_IS_READY_PORTS,
+        DFLOW_NUM_FORWARD_PORTS, issue_time_wakeup=config.alu_issue_time_wakeup,
+        buffered_load_forwarding=config.buffered_load_forwarding)
     s.dflow = DataFlowManager(s.dflow_interface)
     issue_num_updated_ports = s.dflow_interface.NumUpdatedPorts
 
     # Control flow
-    s.cflow_interface = ControlFlowManagerInterface(XLEN, INST_IDX_NBITS,
-                                                    SPEC_IDX_NBITS,
-                                                    SPEC_MASK_NBITS,
-                                                    STORE_IDX_NBITS)
-    s.cflow = ControlFlowManager(s.cflow_interface, RESET_VECTOR)
+    s.cflow_interface = ControlFlowManagerInterface(
+        XLEN, config.inst_idx_nbits, config.spec_idx_nbits,
+        config.speculation_depth, config.store_idx_nbits)
+    s.cflow = ControlFlowManager(s.cflow_interface, DEFAULT_RESET_VECTOR)
     s.connect_m(s.dflow.branch_state, s.cflow.branch_state)
     s.connect_m(s.cflow.dflow_get_store_id, s.dflow.get_store_id[0])
     s.connect_m(s.cflow.dflow_snapshot, s.dflow.snapshot)
@@ -148,10 +139,10 @@ class Proc(Model):
 
     # Store addresses can reach memory flow out of program order with priority.
     # Give the hazard check the ROB sequence of each access in that mode.
-    mem_seq_nbits = INST_IDX_NBITS if prioritize_store_addresses else 0
+    mem_seq_nbits = config.inst_idx_nbits if config.prioritize_store_addresses else 0
     s.mflow_interface = MemoryFlowManagerInterface(
-        XLEN, MEM_MAX_SIZE, STORE_QUEUE_SIZE, mem_seq_nbits)
-    s.mflow = MemoryFlowManager(s.mflow_interface, MemMsg, store_credits)
+        XLEN, DEFAULT_MEM_MAX_SIZE, config.store_queue_size, mem_seq_nbits)
+    s.mflow = MemoryFlowManager(s.mflow_interface, MemMsg, config.store_credits)
     if mem_seq_nbits:
       s.connect_m(s.mflow.get_head, s.cflow.get_head)
     s.connect_m(s.mflow.memory_control, s.memory_control)
@@ -172,12 +163,16 @@ class Proc(Model):
 
     # BTB
     s.btb = BranchPredictor(
-        BTB_INDEX_BITS, DIRECTION_INDEX_BITS, HISTORY_BITS, RAS_DEPTH,
-        RAS_SNAPSHOT_BITS, HISTORY_CAPTURE_BITS)
+        config.btb_index_bits,
+        config.direction_index_bits,
+        config.history_bits,
+        config.ras_depth,
+        config.ras_snapshot_bits,
+        config.history_capture_bits)
 
     # Fetch
     s.fetch_interface = FetchInterface()
-    s.fetch = Fetch(s.fetch_interface, MemMsg, ENABLE_BTB)
+    s.fetch = Fetch(s.fetch_interface, MemMsg, config.enable_btb)
     s.connect_m(s.mb_recv_0, s.fetch.mem_recv)
     s.connect_m(s.mb_send_0, s.fetch.mem_send)
     s.connect_m(s.cflow.check_redirect, s.fetch.check_redirect)
@@ -190,13 +185,13 @@ class Proc(Model):
 
     # Decode
     s.decode_interface = DecodeInterface()
-    s.decode = Decode(s.decode_interface, RAS_DEPTH > 0)
+    s.decode = Decode(s.decode_interface, config.ras_depth > 0)
     s.connect_m(s.decode.kill_notify, s.redirect_notifier.kill_notify)
     s.connect_m(s.fetch.peek, s.decode.in_peek)
     s.connect_m(s.fetch.take, s.decode.in_take)
 
     # Rename
-    s.rename_interface = RenameInterface()
+    s.rename_interface = RenameInterface(types)
     s.rename = Rename(s.rename_interface)
     s.connect_m(s.rename.kill_notify, s.kill_notifier.kill_notify)
     s.connect_m(s.decode.peek, s.rename.in_peek)
@@ -208,19 +203,21 @@ class Proc(Model):
     s.connect_m(s.mflow.register_store, s.rename.mflow_register_store)
 
     # Split to normal and mem issue queues
-    s.issue_selector = IssueSelector()
+    s.issue_selector = IssueSelector(types)
     s.connect_m(s.issue_selector.in_peek, s.rename.peek)
     s.connect_m(s.issue_selector.in_take, s.rename.take)
 
     # Issue
     ## Out of Order (OO) Issue
-    s.oo_issue_interface = IssueInterface()
+    s.oo_issue_interface = IssueInterface(types)
     s.oo_issue = Issue(
         s.oo_issue_interface,
-        PREG_COUNT,
-        NUM_ISSUE_SLOTS,
+        config.physical_registers,
+        config.integer_issue_slots,
         issue_num_updated_ports,
-        set_ordered=IssueOutOfOrder)
+        set_ordered=IssueOutOfOrder,
+        types=types,
+        buffered_load_forwarding=config.buffered_load_forwarding)
 
     s.connect_m(s.oo_issue.kill_notify, s.kill_notifier.kill_notify)
     s.connect_m(s.issue_selector.normal_peek, s.oo_issue.in_peek)
@@ -231,14 +228,16 @@ class Proc(Model):
     s.connect_m(s.dflow.get_updated, s.oo_issue.get_updated)
 
     ## In Order (IO) Issue (for memory)
-    s.io_issue_interface = IssueInterface()
+    s.io_issue_interface = IssueInterface(types)
     s.io_issue = Issue(
         s.io_issue_interface,
-        PREG_COUNT,
-        NUM_MEM_ISSUE_SLOTS,
+        config.physical_registers,
+        config.memory_issue_slots,
         num_updated=issue_num_updated_ports,
         set_ordered=IssueOrderedStores,
-        prioritize_store_addresses=prioritize_store_addresses)
+        types=types,
+        prioritize_store_addresses=config.prioritize_store_addresses,
+        buffered_load_forwarding=config.buffered_load_forwarding)
     s.connect_m(s.io_issue.kill_notify, s.kill_notifier.kill_notify)
     s.connect_m(s.issue_selector.mem_peek, s.io_issue.in_peek)
     s.connect_m(s.issue_selector.mem_take, s.io_issue.in_take)
@@ -249,8 +248,8 @@ class Proc(Model):
 
     # Dispatch
     ## Dispatch OO
-    s.oo_dispatch_interface = DispatchInterface()
-    if alu_issue_time_wakeup:
+    s.oo_dispatch_interface = DispatchInterface(types)
+    if config.alu_issue_time_wakeup:
       s.oo_dispatch = ResultReservingDispatch(
           s.oo_dispatch_interface, reservation_op_class=OpClass.OP_CLASS_ALU)
     else:
@@ -262,7 +261,7 @@ class Proc(Model):
     s.connect_m(s.dflow.read[1], s.oo_dispatch.read[1])
 
     ## Dispatch IO
-    s.io_dispatch_interface = DispatchInterface()
+    s.io_dispatch_interface = DispatchInterface(types)
     s.io_dispatch = Dispatch(s.io_dispatch_interface)
     s.connect_m(s.io_dispatch.kill_notify, s.kill_notifier.kill_notify)
     s.connect_m(s.io_issue.peek, s.io_dispatch.in_peek)
@@ -272,26 +271,30 @@ class Proc(Model):
 
     # Split
     # Only OO dispatch needs split - IO dispatch goes straight to mem
-    s.pipe_selector = PipeSelector()
+    s.pipe_selector = PipeSelector(types)
     s.connect_m(s.pipe_selector.in_peek, s.oo_dispatch.peek)
     s.connect_m(s.pipe_selector.in_take, s.oo_dispatch.take)
 
     # Execute
     ## ALU
-    if alu_issue_time_wakeup:
-      s.alu = EarlyWakeupForwardingALU()
+    if config.alu_issue_time_wakeup:
+      s.alu = EarlyWakeupForwardingALU(types)
       s.connect_m(s.alu.reserve_result, s.oo_dispatch.reserve_result)
       s.connect_m(s.dflow.wake_next, s.alu.wake_next)
-      s.connect_m(s.dflow.forward, s.alu.forward)
+      if config.buffered_load_forwarding:
+        for port in range(DFLOW_NUM_FORWARD_PORTS):
+          s.connect_m(s.dflow.forward[port], s.alu.forward[port])
+      else:
+        s.connect_m(s.dflow.forward, s.alu.forward)
     else:
-      s.alu = ALU()
+      s.alu = ALU(types)
       s.connect_m(s.dflow.forward[0], s.alu.forward)
     s.connect_m(s.alu.kill_notify, s.kill_notifier.kill_notify)
     s.connect_m(s.alu.in_peek, s.pipe_selector.alu_peek)
     s.connect_m(s.alu.in_take, s.pipe_selector.alu_take)
 
     ## Branch
-    s.branch_interface = BranchInterface()
+    s.branch_interface = BranchInterface(types)
     s.branch = Branch(s.branch_interface)
     s.connect_m(s.branch.kill_notify, s.kill_notifier.kill_notify)
     s.connect_m(s.cflow.redirect, s.branch.cflow_redirect)
@@ -300,7 +303,7 @@ class Proc(Model):
     s.connect_m(s.btb.report_resolved_branch, s.branch.report_resolved_branch)
 
     ## CSR
-    s.csr_pipe_interface = CSRInterface()
+    s.csr_pipe_interface = CSRInterface(types)
     s.csr_pipe = CSR(s.csr_pipe_interface)
     s.connect_m(s.csr_pipe.kill_notify, s.kill_notifier.kill_notify)
     s.connect_m(s.csr_pipe.csr_op, s.csr.op)
@@ -308,7 +311,7 @@ class Proc(Model):
     s.connect_m(s.csr_pipe.in_take, s.pipe_selector.csr_take)
 
     ## M Pipe
-    s.m_pipe = MPipe()
+    s.m_pipe = MPipe(types, config)
     s.connect_m(s.m_pipe.in_peek, s.pipe_selector.m_pipe_peek)
     s.connect_m(s.m_pipe.in_take, s.pipe_selector.m_pipe_take)
     s.connect_m(s.m_pipe.kill_notify, s.kill_notifier.kill_notify)
@@ -316,14 +319,14 @@ class Proc(Model):
     ## Mem
     ### Store Data
     s.mem_data_interface = MemDataInterface()
-    s.mem_data = MemData(s.mem_data_interface)
+    s.mem_data = MemData(s.mem_data_interface, types)
     s.connect_m(s.mem_data.in_peek, s.pipe_selector.mem_data_peek)
     s.connect_m(s.mem_data.in_take, s.pipe_selector.mem_data_take)
     s.connect_m(s.mem_data.enter_store_data, s.mflow.enter_store_data)
 
     ### Loads and AGU
-    s.mem_interface = LsuMemPipeInterface()
-    s.mem = LsuMemPipe(s.mem_interface, load_slots, mem_seq_nbits)
+    s.mem_interface = LsuMemPipeInterface(types)
+    s.mem = LsuMemPipe(s.mem_interface, config.load_slots, mem_seq_nbits, types)
     s.connect_m(s.mem.memory_control, s.memory_control)
     s.connect_m(s.load_status, s.mem.load_status)
     s.connect_m(s.mem.in_peek, s.io_dispatch.peek)
@@ -336,7 +339,7 @@ class Proc(Model):
     s.connect_m(s.mem.recv_load, s.mflow.recv_load)
 
     # Writeback Arbiter
-    s.writeback_arbiter_interface = PipelineArbiterInterface(ExecuteMsg())
+    s.writeback_arbiter_interface = PipelineArbiterInterface(types.execute())
     s.writeback_arbiter = PipelineArbiter(
         s.writeback_arbiter_interface,
         ['mem', 'alu', 'm_pipe', 'branch', 'csr'])
@@ -346,13 +349,23 @@ class Proc(Model):
     s.connect_m(s.writeback_arbiter.csr_take, s.csr_pipe.take)
     s.connect_m(s.writeback_arbiter.branch_peek, s.branch.peek)
     s.connect_m(s.writeback_arbiter.branch_take, s.branch.take)
-    s.connect_m(s.writeback_arbiter.mem_peek, s.mem.peek)
-    s.connect_m(s.writeback_arbiter.mem_take, s.mem.take)
+    if config.buffered_load_forwarding:
+      # The LSU exposes its registered completion through peek.
+      s.load_forwarder = Forwarder(forward_live=False, types=types)
+      s.connect_m(s.load_forwarder.in_peek, s.mem.peek)
+      s.connect_m(s.load_forwarder.in_take, s.mem.take)
+      s.connect_m(s.dflow.forward[DFLOW_NUM_FORWARD_PORTS],
+                  s.load_forwarder.forward)
+      s.connect_m(s.writeback_arbiter.mem_peek, s.load_forwarder.peek)
+      s.connect_m(s.writeback_arbiter.mem_take, s.load_forwarder.take)
+    else:
+      s.connect_m(s.writeback_arbiter.mem_peek, s.mem.peek)
+      s.connect_m(s.writeback_arbiter.mem_take, s.mem.take)
     s.connect_m(s.writeback_arbiter.m_pipe_peek, s.m_pipe.peek)
     s.connect_m(s.writeback_arbiter.m_pipe_take, s.m_pipe.take)
 
     # Writeback
-    s.writeback_interface = WritebackInterface()
+    s.writeback_interface = WritebackInterface(types)
     s.writeback = Writeback(s.writeback_interface)
     s.connect_m(s.writeback.kill_notify, s.kill_notifier.kill_notify)
     s.connect_m(s.writeback_arbiter.peek, s.writeback.in_peek)
@@ -360,8 +373,8 @@ class Proc(Model):
     s.connect_m(s.writeback.dataflow_write, s.dflow.write[0])
 
     # Commit
-    s.commit_interface = CommitInterface()
-    s.commit = Commit(s.commit_interface, ROB_SIZE)
+    s.commit_interface = CommitInterface(types)
+    s.commit = Commit(s.commit_interface, config.rob_size, types)
     s.connect_m(s.commit.kill_notify, s.kill_notifier.kill_notify)
     s.connect_m(s.writeback.peek, s.commit.in_peek)
     s.connect_m(s.writeback.take, s.commit.in_take)

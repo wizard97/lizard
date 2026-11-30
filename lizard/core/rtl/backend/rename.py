@@ -2,15 +2,15 @@ from pymtl import *
 from lizard.util.rtl.interface import UseInterface
 from lizard.util.rtl.method import MethodSpec
 from lizard.bitutil import clog2
-from lizard.core.rtl.messages import RenameMsg, DecodeMsg, PipelineMsgStatus
+from lizard.core.rtl.messages import DEFAULT_BACKEND_TYPES, DecodeMsg, PipelineMsgStatus
 from lizard.util.rtl.pipeline_stage import gen_stage, StageInterface, DropControllerInterface
 from lizard.core.rtl.kill_unit import PipelineKillDropController
 from lizard.core.rtl.controlflow import KillType
 from lizard.config.general import *
 
 
-def RenameInterface():
-  return StageInterface(DecodeMsg(), RenameMsg())
+def RenameInterface(types=DEFAULT_BACKEND_TYPES):
+  return StageInterface(DecodeMsg(), types.rename())
 
 
 class RenameStage(Model):
@@ -64,7 +64,7 @@ class RenameStage(Model):
         MethodSpec(
             'mflow_register_store',
             args={
-                'id_': STORE_IDX_NBITS,
+                'id_': store_id_nbits,
             },
             rets=None,
             call=True,
@@ -76,7 +76,7 @@ class RenameStage(Model):
     s.connect(s.process_accepted, s.accepted_)
 
     s.decoded_ = Wire(DecodeMsg())
-    s.out_ = Wire(RenameMsg())
+    s.out_ = Wire(s.interface.Out)
     s.no_except_ = Wire(1)
 
     s.connect(s.decoded_, s.process_in_)
@@ -145,10 +145,10 @@ class RenameStage(Model):
     return s.register_seq.hex()[2:]
 
 
-def RenameDropController():
+def RenameDropController(stage_interface):
+  out = stage_interface.Out
   return PipelineKillDropController(
-      DropControllerInterface(RenameMsg(), RenameMsg(),
-                              KillType(MAX_SPEC_DEPTH)))
+      DropControllerInterface(out, out, KillType(out.hdr_branch_mask.nbits)))
 
 
-Rename = gen_stage(RenameStage, RenameDropController)
+Rename = gen_stage(RenameStage, RenameDropController, drop_from_stage=True)

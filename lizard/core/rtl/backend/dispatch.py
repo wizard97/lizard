@@ -2,7 +2,7 @@ from pymtl import *
 from lizard.util.rtl.interface import UseInterface
 from lizard.util.rtl.method import MethodSpec
 from lizard.bitutil import clog2
-from lizard.core.rtl.messages import IssueMsg, DispatchMsg, PipelineMsgStatus
+from lizard.core.rtl.messages import DEFAULT_BACKEND_TYPES, PipelineMsgStatus
 from lizard.core.rtl.backend.result_reservation import ReserveResultMethod
 from lizard.util.rtl.pipeline_stage import gen_stage, StageInterface, DropControllerInterface, PipelineStageInterface
 from lizard.core.rtl.kill_unit import PipelineKillDropController
@@ -10,16 +10,16 @@ from lizard.core.rtl.controlflow import KillType
 from lizard.config.general import *
 
 
-def DispatchInterface():
-  return StageInterface(IssueMsg(), DispatchMsg())
+def DispatchInterface(types=DEFAULT_BACKEND_TYPES):
+  return StageInterface(types.issue(), types.dispatch())
 
 
 class DispatchStage(Model):
 
   def __init__(s, dispatch_interface):
     UseInterface(s, dispatch_interface)
-    preg_nbits = IssueMsg().rs1.nbits
-    data_nbits = DispatchMsg().rs1.nbits
+    preg_nbits = s.interface.In.rs1.nbits
+    data_nbits = s.interface.Out.rs1.nbits
 
     s.require(
         # Methods needed from dflow:
@@ -35,7 +35,7 @@ class DispatchStage(Model):
         ),)
 
     s.connect(s.process_accepted, 1)
-    s.dispatched_ = Wire(DispatchMsg())
+    s.dispatched_ = Wire(s.interface.Out)
     s.connect(s.process_out, s.dispatched_)
 
     # connect the register file read
@@ -64,14 +64,14 @@ class DispatchStage(Model):
     return s.process_in_.hdr_seq.hex()[2:]
 
 
-def DispatchDropController():
+def DispatchDropController(stage_interface):
+  out = stage_interface.Out
   return PipelineKillDropController(
-      DropControllerInterface(DispatchMsg(), DispatchMsg(),
-                              KillType(MAX_SPEC_DEPTH)))
+      DropControllerInterface(out, out, KillType(out.hdr_branch_mask.nbits)))
 
 
 Dispatch = gen_stage(DispatchStage, DispatchDropController,
-                     drop_input=True)
+                     drop_input=True, drop_from_stage=True)
 
 
 class ResultReservingDispatch(Model):
@@ -86,14 +86,15 @@ class ResultReservingDispatch(Model):
   """
 
   def __init__(s, dispatch_interface, reservation_op_class):
+    issue_msg = dispatch_interface.In
     s.dispatch = Dispatch(dispatch_interface)
     UseInterface(s, s.dispatch.interface)
     s.wrap(s.dispatch, ['in_peek', 'in_take'])
     s.require(*[
         method.variant(name='in_{}'.format(method.name))
-        for method in PipelineStageInterface(IssueMsg(), None).methods.values()
+        for method in PipelineStageInterface(issue_msg, None).methods.values()
     ])
-    s.require(ReserveResultMethod())
+    s.require(ReserveResultMethod(issue_msg.rd.nbits))
     s.connect_m(s.dispatch.peek, s.peek)
     s.connect_m(s.dispatch.take, s.take)
     s.connect_m(s.dispatch.kill_notify, s.kill_notify)
@@ -101,10 +102,10 @@ class ResultReservingDispatch(Model):
     s.connect(s.in_take_call, s.dispatch.in_take_call)
 
     s.check = PipelineKillDropController(
-        DropControllerInterface(IssueMsg(), IssueMsg(), KillType(MAX_SPEC_DEPTH)))
+        DropControllerInterface(issue_msg, issue_msg, KillType(issue_msg.hdr_branch_mask.nbits)))
     s.connect(s.check.check_in_, s.in_peek_msg)
     s.connect(s.check.check_msg, s.kill_notify_msg)
-    s.candidate = Wire(IssueMsg())
+    s.candidate = Wire(issue_msg)
     s.connect(s.candidate, s.in_peek_msg)
     s.needs_reservation = Wire(1)
     s.connect(s.reserve_result_tag, s.candidate.rd)

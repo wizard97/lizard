@@ -71,7 +71,7 @@ class ReorderBufferInterface(Interface):
 
 class ReorderBuffer(Model):
 
-  def __init__(s, interface, make_kill):
+  def __init__(s, interface, make_kill, types=None):
     UseInterface(s, interface)
 
     num_entries = s.interface.NumEntries
@@ -81,7 +81,7 @@ class ReorderBuffer(Model):
     s.entries_ = AsynchronousRAM(
         AsynchronousRAMInterface(entry_type, num_entries, 1, 1))
     s.valids_ = [
-        gen_valid_value_manager(make_kill)() for _ in range(num_entries)
+        gen_valid_value_manager(make_kill)(types) for _ in range(num_entries)
     ]
     s.mux_done_ = Mux(Bits(1), num_entries)
 

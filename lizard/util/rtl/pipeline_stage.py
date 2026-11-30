@@ -256,8 +256,9 @@ def gen_valid_value_manager(drop_controller_class, tracking=False):
 
   class Gen(Model):
 
-    def __init__(s):
-      s.drop_controller = drop_controller_class()
+    def __init__(s, types=None):
+      s.drop_controller = (drop_controller_class() if types is None
+                           else drop_controller_class(types))
       UseInterface(
           s,
           ValidValueManagerInterface(
@@ -346,7 +347,8 @@ class PipelineStage(Model):
       s.advance.v = s.output_clear and s.input_available
 
 
-def gen_stage(stage_class, drop_controller_class=None, drop_input=False):
+def gen_stage(stage_class, drop_controller_class=None, drop_input=False,
+              drop_from_stage=False):
   name = ''.join([
       '{}L{}'.format(len(class_.__name__), class_.__name__) for class_ in [
           stage_class, drop_controller_class
@@ -370,7 +372,8 @@ def gen_stage(stage_class, drop_controller_class=None, drop_input=False):
         actual_dc = gen_drop_controller
       assert not (s.stage.interface.Out is None and actual_dc is not None)
       if actual_dc is not None:
-        s.drop_controller = actual_dc()
+        dc_args = (s.stage.interface,) if drop_from_stage else ()
+        s.drop_controller = actual_dc(*dc_args)
         KillArgType = s.drop_controller.interface.KillArgType
       else:
         KillArgType = None
@@ -380,7 +383,6 @@ def gen_stage(stage_class, drop_controller_class=None, drop_input=False):
                                        drop_input=drop_input)
 
       if actual_dc is not None:
-        s.drop_controller = actual_dc()
         s.connect_m(s.pipeline_stage.check, s.drop_controller.check)
         s.connect_m(s.pipeline_stage.process, s.stage.process)
         if s.interface.KillArgType is not None:

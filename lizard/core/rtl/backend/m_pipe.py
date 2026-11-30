@@ -2,30 +2,30 @@ from pymtl import *
 from lizard.util.rtl.interface import UseInterface
 from lizard.core.rtl.backend.divide import Div
 from lizard.core.rtl.backend.multiply import Mult
-from lizard.core.rtl.messages import MFunc, DispatchMsg, ExecuteMsg
+from lizard.core.rtl.messages import DEFAULT_BACKEND_TYPES, MFunc
 from lizard.util.rtl.pipeline_stage import PipelineStageInterface
 from lizard.core.rtl.controlflow import KillType
 from lizard.config.general import *
 
 
-def MPipeInterface():
-  return PipelineStageInterface(ExecuteMsg(), KillType(MAX_SPEC_DEPTH))
+def MPipeInterface(types=DEFAULT_BACKEND_TYPES):
+  return PipelineStageInterface(types.execute(), KillType(types.spec_nbits))
 
 
 class MPipe(Model):
 
-  def __init__(s):
-    UseInterface(s, MPipeInterface())
+  def __init__(s, types=DEFAULT_BACKEND_TYPES, config=ProcConfig()):
+    UseInterface(s, MPipeInterface(types))
 
     # Require the methods of an incoming pipeline stage
     # Name the methods in_peek, in_take
     s.require(*[
         m.variant(name='in_{}'.format(m.name))
-        for m in PipelineStageInterface(DispatchMsg(), None).methods.values()
+        for m in PipelineStageInterface(types.dispatch(), None).methods.values()
     ])
 
-    s.div = Div()
-    s.mult = Mult()
+    s.div = Div(types, config.radix16_divider, config.divide_steps)
+    s.mult = Mult(config.multiply_stages, types)
 
     s.connect(s.div.in_peek_msg, s.in_peek_msg)
     s.connect(s.mult.in_peek_msg, s.in_peek_msg)

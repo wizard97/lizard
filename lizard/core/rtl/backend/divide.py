@@ -1,35 +1,37 @@
 from pymtl import *
 from lizard.util.rtl.interface import UseInterface
 from lizard.core.rtl.backend.multiply import MultDropController
-from lizard.core.rtl.messages import MFunc, MVariant, DispatchMsg, ExecuteMsg, MMsg
+from lizard.core.rtl.messages import DEFAULT_BACKEND_TYPES, MFunc, MVariant, MMsg
 from lizard.util.rtl.pipeline_stage import PipelineStageInterface, gen_valid_value_manager
 from lizard.util.rtl.divide import DivideInterface, NonRestoringDivider, Radix16Divider
 from lizard.core.rtl.controlflow import KillType
 from lizard.config.general import *
 
 
-def DivInterface():
-  return PipelineStageInterface(ExecuteMsg(), KillType(MAX_SPEC_DEPTH))
+def DivInterface(types=DEFAULT_BACKEND_TYPES):
+  return PipelineStageInterface(types.execute(), KillType(types.spec_nbits))
 
 
 class Div(Model):
 
-  def __init__(s):
-    UseInterface(s, DivInterface())
+  def __init__(s, types=DEFAULT_BACKEND_TYPES,
+               radix16_divider=DEFAULT_USE_RADIX16_DIVIDER,
+               divide_steps=DEFAULT_DIV_NSTEPS):
+    UseInterface(s, DivInterface(types))
 
     # Require the methods of an incoming pipeline stage
     # Name the methods in_peek, in_take
     s.require(*[
         m.variant(name='in_{}'.format(m.name))
-        for m in PipelineStageInterface(DispatchMsg(), None).methods.values()
+        for m in PipelineStageInterface(types.dispatch(), None).methods.values()
     ])
 
-    if USE_RADIX16_DIVIDER:
+    if radix16_divider:
       s.divider = Radix16Divider(DivideInterface(XLEN))
     else:
-      s.divider = NonRestoringDivider(DivideInterface(XLEN), DIV_NSTEPS)
+      s.divider = NonRestoringDivider(DivideInterface(XLEN), divide_steps)
 
-    s.vvm = gen_valid_value_manager(MultDropController)()
+    s.vvm = gen_valid_value_manager(MultDropController)(types)
     s.can_take_input = Wire(1)
     s.output_rdy = Wire(1)
     s.connect_m(s.vvm.kill_notify, s.kill_notify)

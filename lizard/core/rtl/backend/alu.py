@@ -3,7 +3,7 @@ from lizard.util.rtl.interface import UseInterface
 from lizard.util.rtl import alu
 from lizard.util.rtl.lookup_table import LookupTable, LookupTableInterface
 from lizard.bitutil import clog2
-from lizard.core.rtl.messages import DispatchMsg, ExecuteMsg, AluFunc
+from lizard.core.rtl.messages import DEFAULT_BACKEND_TYPES, AluFunc
 from lizard.util.rtl.pipeline_stage import StageInterface, DropControllerInterface
 from lizard.core.rtl.forwarder import gen_forwarding_stage
 from lizard.core.rtl.kill_unit import PipelineKillDropController
@@ -11,16 +11,16 @@ from lizard.core.rtl.controlflow import KillType
 from lizard.config.general import *
 
 
-def ALUInterface():
-  return StageInterface(DispatchMsg(), ExecuteMsg())
+def ALUInterface(types=DEFAULT_BACKEND_TYPES):
+  return StageInterface(types.dispatch(), types.execute())
 
 
 class ALUStage(Model):
 
-  def __init__(s):
-    UseInterface(s, ALUInterface())
+  def __init__(s, types=DEFAULT_BACKEND_TYPES):
+    UseInterface(s, ALUInterface(types))
 
-    imm_len = DispatchMsg().imm.nbits
+    imm_len = s.interface.In.imm.nbits
     data_len = XLEN
 
     OP_LUT_MAP = {
@@ -39,11 +39,11 @@ class ALUStage(Model):
     }
 
     s.op_lut_ = LookupTable(
-        LookupTableInterface(DispatchMsg().alu_msg_func.nbits,
+        LookupTableInterface(s.interface.In.alu_msg_func.nbits,
                              alu.ALUFunc.bits), OP_LUT_MAP)
 
     s.alu_ = alu.ALU(alu.ALUInterface(data_len))
-    s.msg_ = Wire(DispatchMsg())
+    s.msg_ = Wire(s.interface.In)
     s.msg_imm_ = Wire(imm_len)
 
     # PYMTL_BROKEN, cant do msg.src1[:32]
@@ -134,10 +134,10 @@ class ALUStage(Model):
     return s.process_in_.hdr_seq.hex()[2:]
 
 
-def ALUDropController():
+def ALUDropController(stage_interface):
+  out = stage_interface.Out
   return PipelineKillDropController(
-      DropControllerInterface(ExecuteMsg(), ExecuteMsg(),
-                              KillType(MAX_SPEC_DEPTH)))
+      DropControllerInterface(out, out, KillType(out.hdr_branch_mask.nbits)))
 
 
 ALU = gen_forwarding_stage(ALUStage, ALUDropController)

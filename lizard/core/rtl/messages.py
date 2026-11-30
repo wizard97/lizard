@@ -113,28 +113,28 @@ def FrontendHeader():
 
 
 @bit_struct_generator
-def BackendHeader():
+def BackendHeader(config):
   return [
       Inline('frontend_hdr', FrontendHeader()),
-      Field('seq', INST_IDX_NBITS),
+      Field('seq', config.inst_idx_nbits),
       Field('is_store', 1),
-      Field('store_id', STORE_IDX_NBITS),
-      ValidValuePair('spec', SPEC_IDX_NBITS),
-      Field('branch_mask', SPEC_MASK_NBITS),
+      Field('store_id', config.store_idx_nbits),
+      ValidValuePair('spec', config.spec_idx_nbits),
+      Field('branch_mask', config.speculation_depth),
   ]
 
 
 @bit_struct_generator
 def ExceptionInfo():
   return [
-      Field('mcause', MCAUSE_NBITS),
+      Field('mcause', DEFAULT_MCAUSE_NBITS),
       Field('mtval', XLEN),
   ]
 
 
 def gen_pipeline_msg(payload, header):
   return [
-      Field('hdr', header()),
+      Field('hdr', header),
       Union(
           'pipeline_msg',
           Field('exception_info', ExceptionInfo()),
@@ -145,12 +145,12 @@ def gen_pipeline_msg(payload, header):
 
 @bit_struct_generator
 def FrontendMsg(payload):
-  return gen_pipeline_msg(payload, FrontendHeader)
+  return gen_pipeline_msg(payload, FrontendHeader())
 
 
 @bit_struct_generator
-def BackendMsg(payload):
-  return gen_pipeline_msg(payload, BackendHeader)
+def BackendMsg(payload, config):
+  return gen_pipeline_msg(payload, BackendHeader(config))
 
 
 @bit_struct_generator
@@ -296,65 +296,79 @@ DecodeMsg = FrontendMsg(DecodePayload())
 
 
 @bit_struct_generator
-def RenamePayload():
+def RenamePayload(preg_nbits):
   return [
-      ValidValuePair('rs1', PREG_IDX_NBITS),
-      ValidValuePair('rs2', PREG_IDX_NBITS),
-      ValidValuePair('rd', PREG_IDX_NBITS),
+      ValidValuePair('rs1', preg_nbits),
+      ValidValuePair('rs2', preg_nbits),
+      ValidValuePair('rd', preg_nbits),
       Field('areg_d', AREG_IDX_NBITS),
       ExecutionDataGroup,
   ]
 
 
-RenameMsg = BackendMsg(RenamePayload())
-
-
 @bit_struct_generator
-def IssuePayload():
+def IssuePayload(preg_nbits):
   return [
-      ValidValuePair('rs1', PREG_IDX_NBITS),
-      ValidValuePair('rs2', PREG_IDX_NBITS),
-      ValidValuePair('rd', PREG_IDX_NBITS),
+      ValidValuePair('rs1', preg_nbits),
+      ValidValuePair('rs2', preg_nbits),
+      ValidValuePair('rd', preg_nbits),
       Field('areg_d', AREG_IDX_NBITS),
       ExecutionDataGroup,
   ]
 
 
-IssueMsg = BackendMsg(IssuePayload())
-
-
 @bit_struct_generator
-def DispatchPayload():
+def DispatchPayload(preg_nbits):
   return [
       ValidValuePair('rs1', XLEN),
       ValidValuePair('rs2', XLEN),
-      ValidValuePair('rd', PREG_IDX_NBITS),
+      ValidValuePair('rd', preg_nbits),
       Field('areg_d', AREG_IDX_NBITS),
       ExecutionDataGroup,
   ]
 
 
-DispatchMsg = BackendMsg(DispatchPayload())
-
-
 @bit_struct_generator
-def ExecutePayload():
+def ExecutePayload(preg_nbits):
   return [
-      ValidValuePair('rd', PREG_IDX_NBITS),
+      ValidValuePair('rd', preg_nbits),
       ValidValuePair('result', XLEN),
       Field('areg_d', AREG_IDX_NBITS),
   ]
 
 
-ExecuteMsg = BackendMsg(ExecutePayload())
-
-
 @bit_struct_generator
-def WritebackPayload():
+def WritebackPayload(preg_nbits):
   return [
-      ValidValuePair('rd', PREG_IDX_NBITS),
+      ValidValuePair('rd', preg_nbits),
       Field('areg_d', AREG_IDX_NBITS),
   ]
 
 
-WritebackMsg = BackendMsg(WritebackPayload())
+class BackendTypes(object):
+  """Packed backend message types and method widths for one core layout."""
+
+  def __init__(self, config):
+    self.preg_nbits = config.preg_idx_nbits
+    self.seq_nbits = config.inst_idx_nbits
+    self.spec_nbits = config.speculation_depth
+    self.store_count = config.store_queue_size
+    self.store_nbits = config.store_idx_nbits
+    self.rename = BackendMsg(RenamePayload(self.preg_nbits), config)
+    self.issue = BackendMsg(IssuePayload(self.preg_nbits), config)
+    self.dispatch = BackendMsg(DispatchPayload(self.preg_nbits), config)
+    self.execute = BackendMsg(ExecutePayload(self.preg_nbits), config)
+    self.writeback = BackendMsg(WritebackPayload(self.preg_nbits), config)
+
+  def __repr__(self):
+    # PyMTL includes model constructor arguments in the module identity.
+    return 'BackendTypes(preg={}, seq={}, spec={}, stores={})'.format(
+        self.preg_nbits, self.seq_nbits, self.spec_nbits, self.store_count)
+
+
+DEFAULT_BACKEND_TYPES = BackendTypes(ProcConfig())
+RenameMsg = DEFAULT_BACKEND_TYPES.rename
+IssueMsg = DEFAULT_BACKEND_TYPES.issue
+DispatchMsg = DEFAULT_BACKEND_TYPES.dispatch
+ExecuteMsg = DEFAULT_BACKEND_TYPES.execute
+WritebackMsg = DEFAULT_BACKEND_TYPES.writeback

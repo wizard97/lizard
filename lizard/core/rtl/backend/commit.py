@@ -1,7 +1,7 @@
 from pymtl import *
 from lizard.util.rtl.interface import IncludeAll, Interface, UseInterface
 from lizard.util.rtl.method import MethodSpec
-from lizard.core.rtl.messages import WritebackMsg, PipelineMsgStatus
+from lizard.core.rtl.messages import DEFAULT_BACKEND_TYPES, PipelineMsgStatus
 from lizard.util.rtl.reorder_buffer import ReorderBuffer, ReorderBufferInterface
 from lizard.config.general import *
 from lizard.util.rtl.pipeline_stage import PipelineStageInterface
@@ -32,8 +32,8 @@ def CommitStatusSpec():
 
 class CommitInterface(Interface):
 
-  def __init__(s):
-    base = PipelineStageInterface(None, KillType(MAX_SPEC_DEPTH))
+  def __init__(s, types=DEFAULT_BACKEND_TYPES):
+    base = PipelineStageInterface(None, KillType(types.spec_nbits))
     s.KillArgType = base.KillArgType
     super(CommitInterface, s).__init__([CommitStatusSpec()],
                                         bases=[IncludeAll(base)])
@@ -41,18 +41,18 @@ class CommitInterface(Interface):
 
 class Commit(Model):
 
-  def __init__(s, interface, rob_size):
+  def __init__(s, interface, rob_size, types=DEFAULT_BACKEND_TYPES):
     UseInterface(s, interface)
-    s.SeqIdxNbits = WritebackMsg().hdr_seq.nbits
-    s.SpecIdxNbits = WritebackMsg().hdr_spec.nbits
-    s.SpecMaskNbits = WritebackMsg().hdr_branch_mask.nbits
+    s.SeqIdxNbits = types.writeback().hdr_seq.nbits
+    s.SpecIdxNbits = types.writeback().hdr_spec.nbits
+    s.SpecMaskNbits = types.writeback().hdr_branch_mask.nbits
     s.require(
         DataFenceSpec(),
         MethodSpec(
             'in_peek',
             args=None,
             rets={
-                'msg': WritebackMsg(),
+                'msg': types.writeback(),
             },
             call=False,
             rdy=True,
@@ -67,7 +67,7 @@ class Commit(Model):
         MethodSpec(
             'dataflow_commit',
             args={
-                'tag': PREG_IDX_NBITS,
+                'tag': types.preg_nbits,
                 'areg': AREG_IDX_NBITS,
             },
             rets=None,
@@ -77,7 +77,7 @@ class Commit(Model):
         MethodSpec(
             'dataflow_free_store_id',
             args={
-                'id_': STORE_IDX_NBITS,
+                'id_': types.store_nbits,
             },
             rets=None,
             call=True,
@@ -106,7 +106,7 @@ class Commit(Model):
         MethodSpec(
             'send_store',
             args={
-                'id_': STORE_IDX_NBITS,
+                'id_': types.store_nbits,
             },
             rets=None,
             call=True,
@@ -125,7 +125,7 @@ class Commit(Model):
         MethodSpec(
             'store_data_available',
             args={
-                'id_': STORE_IDX_NBITS,
+                'id_': types.store_nbits,
             },
             rets={
                 'ret': Bits(1),
@@ -180,12 +180,12 @@ class Commit(Model):
     s.rob_remove = Wire(1)
     s.seq_num = Wire(s.SeqIdxNbits)
 
-    def make_kill():
-      return KillDropController(KillDropControllerInterface(s.SpecMaskNbits))
+    def make_kill(types):
+      return KillDropController(KillDropControllerInterface(types.spec_nbits))
 
     s.rob = ReorderBuffer(
-        ReorderBufferInterface(WritebackMsg(), rob_size, s.SpecMaskNbits,
-                               s.interface.KillArgType), make_kill)
+        ReorderBufferInterface(types.writeback(), rob_size, s.SpecMaskNbits,
+                               s.interface.KillArgType), make_kill, types)
     s.connect_m(s.rob.kill_notify, s.kill_notify)
     # Connect head status check
     s.connect(s.rob.check_done_idx, s.cflow_get_head_seq)

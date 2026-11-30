@@ -99,10 +99,10 @@ def copy_decode_issue(src, dst):
 
 class IssuePacket(BitStructDefinition):
 
-  def __init__(s):
+  def __init__(s, seq_nbits=DEFAULT_INST_IDX_NBITS, preg_nbits=DEFAULT_PREG_IDX_NBITS):
     add_base(s)
 
-    s.tag = BitField(INST_IDX_NBITS)
+    s.tag = BitField(seq_nbits)
     s.instr_d = BitField(RV64Inst.bits)
     s.opcode = BitField(Opcode.bits)
     s.funct3 = BitField(3)
@@ -111,7 +111,7 @@ class IssuePacket(BitStructDefinition):
     FieldValidPair(s, 'csr', CSR_SPEC_NBITS)
     FieldValidPair(s, 'rs1_value', XLEN)
     FieldValidPair(s, 'rs2_value', XLEN)
-    FieldValidPair(s, 'rd', PREG_IDX_NBITS)
+    FieldValidPair(s, 'rd', preg_nbits)
 
   def __str__(s):
     return 'imm:{} inst:{: <5} rs1:{} v:{} rs2:{} v:{} rd:{} v:{}'.format(
@@ -130,15 +130,15 @@ def copy_issue_execute(src, dst):
 
 class ExecutePacket(BitStructDefinition):
 
-  def __init__(s):
+  def __init__(s, seq_nbits=DEFAULT_INST_IDX_NBITS, preg_nbits=DEFAULT_PREG_IDX_NBITS):
     add_base(s)
 
-    s.tag = BitField(INST_IDX_NBITS)
+    s.tag = BitField(seq_nbits)
     s.instr_d = BitField(RV64Inst.bits)
     s.opcode = BitField(Opcode.bits)
     s.successor_invalidated = BitField(1)
 
-    FieldValidPair(s, 'rd', PREG_IDX_NBITS)
+    FieldValidPair(s, 'rd', preg_nbits)
     FieldValidPair(s, 'result', XLEN)
 
   def __str__(s):
@@ -158,13 +158,13 @@ def copy_execute_writeback(src, dst):
 
 class WritebackPacket(BitStructDefinition):
 
-  def __init__(s):
+  def __init__(s, seq_nbits=DEFAULT_INST_IDX_NBITS, preg_nbits=DEFAULT_PREG_IDX_NBITS):
     add_base(s)
 
-    s.tag = BitField(INST_IDX_NBITS)
+    s.tag = BitField(seq_nbits)
     s.instr_d = BitField(RV64Inst.bits)
     s.opcode = BitField(Opcode.bits)
     s.successor_invalidated = BitField(1)
 
-    FieldValidPair(s, 'rd', PREG_IDX_NBITS)
+    FieldValidPair(s, 'rd', preg_nbits)
     FieldValidPair(s, 'result', XLEN)
