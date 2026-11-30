@@ -17,7 +17,7 @@ class DataFlowManagerInterface(Interface):
 
   def __init__(s, dlen, naregs, npregs, nsnapshots, nstore_queue, num_src_ports,
                num_dst_ports, num_is_ready_ports, num_forward_ports,
-               issue_time_wakeup=False):
+               issue_time_wakeup=False, buffered_load_forwarding=False):
     s.DataLen = dlen
     s.NumAregs = naregs
     s.NumPregs = npregs
@@ -27,9 +27,12 @@ class DataFlowManagerInterface(Interface):
     s.NumSrcPorts = num_src_ports
     s.NumDstPorts = num_dst_ports
     s.NumIsReadyPorts = num_is_ready_ports
-    s.NumForwardPorts = num_forward_ports
+    s.NumForwardPorts = num_forward_ports + int(buffered_load_forwarding)
     s.IssueTimeWakeup = issue_time_wakeup
-    s.NumUpdatedPorts = num_dst_ports + (2 if issue_time_wakeup else num_forward_ports)
+    s.BufferedLoadForwarding = buffered_load_forwarding
+    s.NumUpdatedPorts = (num_dst_ports +
+                         (2 if issue_time_wakeup else num_forward_ports) +
+                         int(buffered_load_forwarding))
     rename_table_interface = RenameTableInterface(naregs, npregs, 0, 0,
                                                   nsnapshots)
 
@@ -126,7 +129,7 @@ class DataFlowManagerInterface(Interface):
                 rets=None,
                 call=True,
                 rdy=False,
-                count=num_forward_ports,
+                count=s.NumForwardPorts,
             ),
             MethodSpec(
                 'reset_cl_forwarded',
@@ -229,7 +232,9 @@ class DataFlowManager(Model):
     num_src_ports = s.interface.NumSrcPorts
     num_dst_ports = s.interface.NumDstPorts
     num_is_ready_ports = s.interface.NumIsReadyPorts
-    num_forward_ports = s.interface.NumForwardPorts
+    buffered_load_forwarding = s.interface.BufferedLoadForwarding
+    num_forward_ports = (s.interface.NumForwardPorts -
+                         int(buffered_load_forwarding))
 
     # used to allocate snapshot IDs
     s.snapshot_allocator = SnapshottingFreeList(nsnapshots, 1, 1, nsnapshots)
@@ -417,6 +422,18 @@ class DataFlowManager(Model):
                   s.is_forward_not_zero_tag[i])
         s.connect(s.get_updated_tags[num_dst_ports + i], s.forward_tag[i])
 
+    if buffered_load_forwarding:
+      load_port = num_forward_ports
+      load_update = s.interface.NumUpdatedPorts - 1
+      s.load_forward_valid = Wire(1)
+      s.connect(s.get_updated_tags[load_update], s.forward_tag[load_port])
+      s.connect(s.get_updated_valid[load_update], s.load_forward_valid)
+
+      @s.combinational
+      def check_load_forward():
+        s.load_forward_valid.v = (s.forward_call[load_port] and
+                                  s.forward_tag[load_port] != s.ZERO_TAG)
+
     # get_src
     s.connect_m(s.get_src, s.rename_table.lookup)
 
@@ -540,7 +557,16 @@ class DataFlowManager(Model):
           s.read_forwarded_data[forwarded_offset + i])
       s.connect(s.read_muxes_value[i].mux_in_[1], 0)
       s.connect(s.read_muxes_value[i].mux_select, s.read_is_zero_tag[i])
-      s.connect(s.read_value[i], s.read_muxes_value[i].mux_out)
+      if buffered_load_forwarding:
+
+        @s.combinational
+        def read_with_load_forwarding(i=i):
+          if s.load_forward_valid and s.forward_tag[load_port] == s.read_tag[i]:
+            s.read_value[i].v = s.forward_value[load_port]
+          else:
+            s.read_value[i].v = s.read_muxes_value[i].mux_out
+      else:
+        s.connect(s.read_value[i], s.read_muxes_value[i].mux_out)
 
     # snapshot
     # ready if a snapshot ID is available

@@ -12,14 +12,14 @@ class RegisterInstrRequest(BitStructDefinition):
 
 class RegisterInstrResponse(BitStructDefinition):
 
-  def __init__(s):
-    s.tag = BitField(INST_IDX_NBITS)
+  def __init__(s, seq_nbits=DEFAULT_INST_IDX_NBITS):
+    s.tag = BitField(seq_nbits)
 
 
 class IsHeadRequest(BitStructDefinition):
 
-  def __init__(s):
-    s.tag = BitField(INST_IDX_NBITS)
+  def __init__(s, seq_nbits=DEFAULT_INST_IDX_NBITS):
+    s.tag = BitField(seq_nbits)
 
 
 class IsHeadResponse(BitStructDefinition):
@@ -30,15 +30,15 @@ class IsHeadResponse(BitStructDefinition):
 
 class MarkSpeculativeRequest(BitStructDefinition):
 
-  def __init__(s):
-    s.tag = BitField(INST_IDX_NBITS)
+  def __init__(s, seq_nbits=DEFAULT_INST_IDX_NBITS):
+    s.tag = BitField(seq_nbits)
     s.succesor_pc = BitField(XLEN)
 
 
 class RedirectRequest(BitStructDefinition):
 
-  def __init__(s):
-    s.source_tag = BitField(INST_IDX_NBITS)
+  def __init__(s, seq_nbits=DEFAULT_INST_IDX_NBITS):
+    s.source_tag = BitField(seq_nbits)
     s.target_pc = BitField(XLEN)
     # if 1, then regardless of the sucessor PC,
     # the controlflow unit will force a rediredct.
@@ -52,8 +52,8 @@ class RedirectRequest(BitStructDefinition):
 
 class TagValidRequest(BitStructDefinition):
 
-  def __init__(s):
-    s.tag = BitField(INST_IDX_NBITS)
+  def __init__(s, seq_nbits=DEFAULT_INST_IDX_NBITS):
+    s.tag = BitField(seq_nbits)
 
 
 class TagValidResponse(BitStructDefinition):
@@ -71,5 +71,5 @@ class CheckRedirectResponse(BitStructDefinition):
 
 class RetireRequest(BitStructDefinition):
 
-  def __init__(s):
-    s.tag = BitField(INST_IDX_NBITS)
+  def __init__(s, seq_nbits=DEFAULT_INST_IDX_NBITS):
+    s.tag = BitField(seq_nbits)

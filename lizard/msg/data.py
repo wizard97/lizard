@@ -1,6 +1,6 @@
 from pymtl import *
 
-from lizard.config.general import XLEN, AREG_IDX_NBITS, PREG_IDX_NBITS
+from lizard.config.general import XLEN, AREG_IDX_NBITS, DEFAULT_PREG_IDX_NBITS
 
 
 # Gets the physical register specifier for a given
@@ -13,9 +13,9 @@ class GetSrcRequest(BitStructDefinition):
 
 class GetSrcResponse(BitStructDefinition):
 
-  def __init__(s):
+  def __init__(s, preg_nbits=DEFAULT_PREG_IDX_NBITS):
     s.ready = BitField(1)
-    s.tag = BitField(PREG_IDX_NBITS)
+    s.tag = BitField(preg_nbits)
 
 
 # Allocates a new physical register for a given
@@ -28,23 +28,23 @@ class GetDstRequest(BitStructDefinition):
 
 class GetDstResponse(BitStructDefinition):
 
-  def __init__(s):
+  def __init__(s, preg_nbits=DEFAULT_PREG_IDX_NBITS):
     s.success = BitField(1)
-    s.tag = BitField(PREG_IDX_NBITS)
+    s.tag = BitField(preg_nbits)
 
 
 class PostForwards(BitStructDefinition):
 
-  def __init__(s):
-    s.tag = BitField(PREG_IDX_NBITS)
+  def __init__(s, preg_nbits=DEFAULT_PREG_IDX_NBITS):
+    s.tag = BitField(preg_nbits)
     s.value = BitField(XLEN)
 
 
 # Reads the value from a physical register
 class ReadTagRequest(BitStructDefinition):
 
-  def __init__(s):
-    s.tag = BitField(PREG_IDX_NBITS)
+  def __init__(s, preg_nbits=DEFAULT_PREG_IDX_NBITS):
+    s.tag = BitField(preg_nbits)
 
 
 class ReadTagResponse(BitStructDefinition):
@@ -57,8 +57,8 @@ class ReadTagResponse(BitStructDefinition):
 # Writes to a physical register
 class WriteTagRequest(BitStructDefinition):
 
-  def __init__(s):
-    s.tag = BitField(PREG_IDX_NBITS)
+  def __init__(s, preg_nbits=DEFAULT_PREG_IDX_NBITS):
+    s.tag = BitField(preg_nbits)
     s.value = BitField(XLEN)
 
 
@@ -72,8 +72,8 @@ class WriteTagResponse(BitStructDefinition):
 # architectural register
 class CommitTagRequest(BitStructDefinition):
 
-  def __init__(s):
-    s.tag = BitField(PREG_IDX_NBITS)
+  def __init__(s, preg_nbits=DEFAULT_PREG_IDX_NBITS):
+    s.tag = BitField(preg_nbits)
 
 
 class CommitTagResponse(BitStructDefinition):

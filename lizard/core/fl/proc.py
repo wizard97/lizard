@@ -32,7 +32,7 @@ class ProcFL(Model):
 
     # Copies of pc and inst for line tracing
 
-    s.pc = Bits(XLEN, RESET_VECTOR)
+    s.pc = Bits(XLEN, DEFAULT_RESET_VECTOR)
     s.inst = Bits(ILEN, 0x00000000)
 
     s.width = 33

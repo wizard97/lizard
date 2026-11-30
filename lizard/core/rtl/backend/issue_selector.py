@@ -2,19 +2,19 @@ from pymtl import *
 from lizard.util.rtl.interface import UseInterface
 from lizard.util.rtl.method import MethodSpec
 from lizard.core.rtl.pipeline_splitter import PipelineSplitterInterface
-from lizard.core.rtl.messages import IssueMsg, PipelineMsgStatus, OpClass, MemFunc
+from lizard.core.rtl.messages import DEFAULT_BACKEND_TYPES, PipelineMsgStatus, OpClass, MemFunc
 
 
 class IssueSelector(Model):
 
-  def __init__(s):
-    UseInterface(s, PipelineSplitterInterface(IssueMsg(), ['normal', 'mem']))
+  def __init__(s, types=DEFAULT_BACKEND_TYPES):
+    UseInterface(s, PipelineSplitterInterface(types.issue(), ['normal', 'mem']))
     s.require(
         MethodSpec(
             'in_peek',
             args=None,
             rets={
-                'msg': IssueMsg(),
+                'msg': types.issue(),
             },
             call=False,
             rdy=True,

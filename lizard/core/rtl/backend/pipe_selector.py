@@ -2,13 +2,13 @@ from pymtl import *
 from lizard.util.rtl.interface import UseInterface
 from lizard.util.rtl.method import MethodSpec
 from lizard.core.rtl.pipeline_splitter import PipelineSplitterInterface, PipelineSplitterControllerInterface, PipelineSplitter
-from lizard.core.rtl.messages import DispatchMsg, PipelineMsgStatus, OpClass
+from lizard.core.rtl.messages import DEFAULT_BACKEND_TYPES, PipelineMsgStatus, OpClass
 
 
 class PipeSelectorController(Model):
 
-  def __init__(s):
-    UseInterface(s, PipelineSplitterControllerInterface(DispatchMsg(), 5))
+  def __init__(s, types=DEFAULT_BACKEND_TYPES):
+    UseInterface(s, PipelineSplitterControllerInterface(types.dispatch(), 5))
 
     @s.combinational
     def handle_sort():
@@ -30,19 +30,19 @@ class PipeSelectorController(Model):
 
 class PipeSelector(Model):
 
-  def __init__(s):
+  def __init__(s, types=DEFAULT_BACKEND_TYPES):
     # the order above (0 for CSR 1 for ALU comes from this array
     # This is bad
     UseInterface(
         s,
         PipelineSplitterInterface(
-            DispatchMsg(), ['csr', 'alu', 'branch', 'm_pipe', 'mem_data']))
+            types.dispatch(), ['csr', 'alu', 'branch', 'm_pipe', 'mem_data']))
     s.require(
         MethodSpec(
             'in_peek',
             args=None,
             rets={
-                'msg': DispatchMsg(),
+                'msg': types.dispatch(),
             },
             call=False,
             rdy=True,
@@ -57,7 +57,7 @@ class PipeSelector(Model):
     )
 
     s.splitter = PipelineSplitter(s.interface)
-    s.controller = PipeSelectorController()
+    s.controller = PipeSelectorController(types)
     s.connect_m(s.splitter.sort, s.controller.sort)
     s.connect_m(s.splitter.in_peek, s.in_peek)
     s.connect_m(s.splitter.in_take, s.in_take)

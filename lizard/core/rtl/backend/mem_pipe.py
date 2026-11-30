@@ -2,7 +2,7 @@ from pymtl import *
 from lizard.util.rtl.interface import IncludeAll, Interface, UseInterface
 from lizard.util.rtl.method import MethodSpec
 from lizard.util.rtl.register import Register, RegisterInterface
-from lizard.core.rtl.messages import MemFunc, DispatchMsg, ExecuteMsg
+from lizard.core.rtl.messages import DEFAULT_BACKEND_TYPES, MemFunc
 from lizard.util.rtl.pipeline_stage import PipelineStageInterface
 from lizard.core.rtl.memory_arbiter import LoadReplySpec, LoadRequestSpec, MemoryControlSpec
 from lizard.core.rtl.controlflow import KillType
@@ -16,7 +16,7 @@ def MemDataInterface():
 
 class MemData(Model):
 
-  def __init__(s, interface):
+  def __init__(s, interface, types=DEFAULT_BACKEND_TYPES):
     UseInterface(s, interface)
 
     s.require(
@@ -24,7 +24,7 @@ class MemData(Model):
             'in_peek',
             args=None,
             rets={
-                'msg': DispatchMsg(),
+                'msg': types.dispatch(),
             },
             call=False,
             rdy=True,
@@ -39,7 +39,7 @@ class MemData(Model):
         MethodSpec(
             'enter_store_data',
             args={
-                'id_': STORE_IDX_NBITS,
+                'id_': types.store_nbits,
                 'data': XLEN,
             },
             rets=None,
@@ -60,11 +60,11 @@ class MemData(Model):
     return incoming
 
 
-def MemRequestInterface():
+def MemRequestInterface(types=DEFAULT_BACKEND_TYPES):
   return Interface([
       MethodSpec(
           'process',
-          args={'in_': DispatchMsg(), 'addr': XLEN, 'tag': Bits(2)},
+          args={'in_': types.dispatch(), 'addr': XLEN, 'tag': Bits(2)},
           rets={'accepted': Bits(1)},
           call=True,
           rdy=False,
@@ -72,16 +72,16 @@ def MemRequestInterface():
   ])
 
 
-def mem_request_methods(seq_nbits):
+def mem_request_methods(types, seq_nbits):
   return (
-      StorePendingSpec(STORE_QUEUE_SIZE, XLEN, MEM_SIZE_NBITS, seq_nbits),
-      LoadRequestSpec(XLEN, MEM_SIZE_NBITS),
-      EnterStoreAddressSpec(STORE_IDX_NBITS, XLEN, MEM_SIZE_NBITS, seq_nbits),
+      StorePendingSpec(types.store_count, XLEN, DEFAULT_MEM_SIZE_NBITS, seq_nbits),
+      LoadRequestSpec(XLEN, DEFAULT_MEM_SIZE_NBITS),
+      EnterStoreAddressSpec(types.store_nbits, XLEN, DEFAULT_MEM_SIZE_NBITS, seq_nbits),
       MethodSpec(
           'valid_store_mask',
           args=None,
           rets={
-              'mask': STORE_QUEUE_SIZE,
+              'mask': types.store_count,
           },
           call=False,
           rdy=False,
@@ -91,17 +91,17 @@ def mem_request_methods(seq_nbits):
 
 class MemRequestStage(Model):
 
-  def __init__(s, interface, seq_nbits=0):
+  def __init__(s, interface, seq_nbits=0, types=DEFAULT_BACKEND_TYPES):
     UseInterface(s, interface)
 
-    s.require(*mem_request_methods(seq_nbits))
+    s.require(*mem_request_methods(types, seq_nbits))
     if seq_nbits:
       s.connect(s.store_pending_seq, s.process_in_.hdr_seq)
       s.connect(s.enter_store_address_seq, s.process_in_.hdr_seq)
 
-    s.len = Wire(MEM_SIZE_NBITS)
+    s.len = Wire(DEFAULT_MEM_SIZE_NBITS)
     # PYMTL_BROKEN
-    s.constant_1 = Wire(MEM_SIZE_NBITS)
+    s.constant_1 = Wire(DEFAULT_MEM_SIZE_NBITS)
     s.connect(s.constant_1, 1)
     s.width = Wire(s.process_in_.mem_msg_width.nbits)
     s.connect(s.width, s.process_in_.mem_msg_width)
@@ -157,12 +157,12 @@ class MemRequestStage(Model):
     return s.process_in_.hdr_seq.hex()[2:]
 
 
-def MemResponseInterface():
+def MemResponseInterface(types=DEFAULT_BACKEND_TYPES):
   return Interface([
       MethodSpec(
           'format',
-          args={'in_': DispatchMsg(), 'data': XLEN},
-          rets={'out': ExecuteMsg()},
+          args={'in_': types.dispatch(), 'data': XLEN},
+          rets={'out': types.execute()},
           call=False,
           rdy=False,
       ),
@@ -233,29 +233,29 @@ def LoadStatusSpec():
   )
 
 
-def LsuMemPipeInterface():
+def LsuMemPipeInterface(types=DEFAULT_BACKEND_TYPES):
   return Interface(
       [LoadStatusSpec()],
-      bases=[IncludeAll(PipelineStageInterface(ExecuteMsg(), KillType(MAX_SPEC_DEPTH)))],
+      bases=[IncludeAll(PipelineStageInterface(types.execute(), KillType(types.spec_nbits)))],
   )
 
 
 class LsuMemPipe(Model):
 
-  def __init__(s, interface, slots, seq_nbits=0):
+  def __init__(s, interface, slots, seq_nbits=0, types=DEFAULT_BACKEND_TYPES):
     assert 1 <= slots <= 4
     UseInterface(s, interface)
     s.require(
-        MethodSpec('in_peek', args=None, rets={'msg': DispatchMsg()},
+        MethodSpec('in_peek', args=None, rets={'msg': types.dispatch()},
                    call=False, rdy=True),
         MethodSpec('in_take', args=None, rets=None, call=True, rdy=False),
         LoadReplySpec(XLEN),
         MemoryControlSpec(),
     )
     slot_bits = clog2(max(2, slots))
-    s.request = MemRequestStage(MemRequestInterface(), seq_nbits)
-    s.response = MemResponseStage(MemResponseInterface())
-    s.issue_msg = Wire(DispatchMsg())
+    s.request = MemRequestStage(MemRequestInterface(types), seq_nbits, types)
+    s.response = MemResponseStage(MemResponseInterface(types))
+    s.issue_msg = Wire(types.dispatch())
     s.issue_rdy = Wire(1)
     s.issue_take = Wire(1)
     s.issue_addr = Wire(XLEN)
@@ -269,8 +269,8 @@ class LsuMemPipe(Model):
       s.connect(s.slot_tags[i], i)
     s.pending = [Wire(1) for _ in range(slots)]
     s.dead = [Wire(1) for _ in range(slots)]
-    s.load_msg = [Wire(DispatchMsg()) for _ in range(slots)]
-    s.load_mask = [Wire(MAX_SPEC_DEPTH) for _ in range(slots)]
+    s.load_msg = [Wire(types.dispatch()) for _ in range(slots)]
+    s.load_mask = [Wire(types.spec_nbits) for _ in range(slots)]
     # Keep the slot reads in arrays for selecting a returned tag.
     s.pending_reg = [
         Register(RegisterInterface(Bits(1), enable=True), reset_value=0)
@@ -279,10 +279,10 @@ class LsuMemPipe(Model):
         Register(RegisterInterface(Bits(1), enable=True), reset_value=0)
         for _ in range(slots)]
     s.load_msg_reg = [
-        Register(RegisterInterface(DispatchMsg(), enable=True))
+        Register(RegisterInterface(types.dispatch(), enable=True))
         for _ in range(slots)]
     s.load_mask_reg = [
-        Register(RegisterInterface(Bits(MAX_SPEC_DEPTH), enable=True))
+        Register(RegisterInterface(Bits(types.spec_nbits), enable=True))
         for _ in range(slots)]
     for i in range(slots):
       s.connect(s.pending[i], s.pending_reg[i].read_data)
@@ -290,9 +290,9 @@ class LsuMemPipe(Model):
       s.connect(s.load_msg[i], s.load_msg_reg[i].read_data)
       s.connect(s.load_mask[i], s.load_mask_reg[i].read_data)
 
-    s.result = Register(RegisterInterface(ExecuteMsg(), enable=True))
+    s.result = Register(RegisterInterface(types.execute(), enable=True))
     s.result_mask = Register(
-        RegisterInterface(Bits(MAX_SPEC_DEPTH)), reset_value=0)
+        RegisterInterface(Bits(types.spec_nbits)), reset_value=0)
     s.result_valid = Register(
         RegisterInterface(Bits(1), enable=True), reset_value=0)
     s.connect(s.result.write_data, s.response.format_out)
@@ -304,11 +304,11 @@ class LsuMemPipe(Model):
     s.tag_found = Wire(1)
     s.selected_tag = Wire(slot_bits)
     s.return_tag = Wire(slot_bits)
-    s.format_mask = Wire(MAX_SPEC_DEPTH)
-    s.recv_mask = Wire(MAX_SPEC_DEPTH)
-    s.recv_msg = Wire(DispatchMsg())
-    s.kill_mask = Wire(MAX_SPEC_DEPTH)
-    s.clear_mask = Wire(MAX_SPEC_DEPTH)
+    s.format_mask = Wire(types.spec_nbits)
+    s.recv_mask = Wire(types.spec_nbits)
+    s.recv_msg = Wire(types.dispatch())
+    s.kill_mask = Wire(types.spec_nbits)
+    s.clear_mask = Wire(types.spec_nbits)
     s.kill_all = Wire(1)
     if slots == 1:
       s.connect(s.return_tag, 0)

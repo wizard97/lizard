@@ -2,13 +2,13 @@
 
 These builds connect Lizard's instruction and data memory methods to the board's DRAM. A shared adapter serializes requests, preserves reply tags, and handles byte masks and alignment. The i9 uses the existing SDRAM controller. The Ti375 uses the board's hard LPDDR4 controller with an AXI word adapter. Both release core reset after clock startup and use a debug output as an LED signal. These are timing builds. The flow does not initialize DRAM or load firmware.
 
-The flow generates RTL from the checked-out source using a fixed compact profile. A historical core uses the features it implements at that revision. Build directories contain only generated results and are separate from source. Use a different OUT for each revision and seed.
+The i9 uses `FPGA_SMALL`, and the Ti375 uses `FPGA_LARGE`. In Python, pass `DefaultConfig(CoreProfile.FPGA_SMALL)` as the `config` argument to `Proc`. The profiles are defined in [lizard.config.general](../lizard/config/general.py). The stock core uses the settings in `ASIC_LARGE`. The standalone FPGA RTL generator also starts from `asic-large` by default. Use `--profile fpga-small` or `--profile fpga-large` to select a board profile and add individual CLI overrides for sizing sweeps. Build directories contain only generated results and are separate from source. Use a different OUT for each revision and seed.
 
-Store-address priority is a Python parameter on `Proc`, `prioritize_store_addresses`. It defaults to `False` for the i9 timing build. Pass `True` when instantiating the core to enable it.
+The i9 timing build sets `ProcConfig.prioritize_store_addresses` to `False`. To enable store-address priority in Python, import `ProcConfig` from `lizard.config.general` and pass `ProcConfig(prioritize_store_addresses=True)` to `Proc`.
 
-The Ti375 timing build enables issue-time ALU wakeup. The i9 timing build uses the default, disabled setting. Both builds use the same compact core parameters and separate generated RTL directories.
+The Ti375 timing build enables issue-time ALU wakeup and buffered load forwarding. Both options are off for the i9 timing build. Each build has a separate generated RTL directory. [Buffered load forwarding](../docs/buffered-load-forwarding.md)
 
-Use Python 2.7 and Cornell PyMTL 4a96738724b007cbd684753aed0ac3de5b5dbebb for generation, with the Python 2 dependencies on PYMTL_DEPS. The i9 build uses Yosys 0.71+140 (0aea618d4), nextpnr-ecp5 0.11.1-132 (b4faf934), and ecppack from the same OSS CAD Suite installation. The Ti375 build uses licensed Efinity 2026.2.305. Tool and dependency paths are supplied by the caller. The build fetches no dependencies.
+Use Python 2.7 and Cornell PyMTL 4a96738724b007cbd684753aed0ac3de5b5dbebb for generation, with the Python 2 dependencies, including `attrs` and `enum34`, on PYMTL_DEPS. The i9 build uses Yosys 0.71+140 (0aea618d4), nextpnr-ecp5 0.11.1-132 (b4faf934), and ecppack from the same OSS CAD Suite installation. The Ti375 build uses licensed Efinity 2026.2.305. Tool and dependency paths are supplied by the caller. The build fetches no dependencies.
 
     make -C fpga_demo i9 OUT=/tmp/lizard-i9 PYTHON2=/path/to/python2 \
       PYMTL_SRC=/path/to/pymtl PYMTL_DEPS=/path/to/py27-deps THREADS=2

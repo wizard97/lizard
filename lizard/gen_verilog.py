@@ -7,9 +7,9 @@ from core.rtl.proc import ProcInterface, Proc
 import subprocess
 
 
-def gen_verilog():
+def gen_verilog(config=None):
   mbi = MemoryBusInterface(2, 1, 2, 64, 8)
-  proc = Proc(ProcInterface(), mbi.MemMsg)
+  proc = Proc(ProcInterface(), mbi.MemMsg, config)
   proc.explicit_modulename = 'proc'
   translate(proc)
   fname = '{}.v'.format(proc.class_name)

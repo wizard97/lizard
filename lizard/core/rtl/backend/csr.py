@@ -1,7 +1,7 @@
 from pymtl import *
 from lizard.util.rtl.interface import UseInterface
 from lizard.util.rtl.method import MethodSpec
-from lizard.core.rtl.messages import DispatchMsg, ExecuteMsg, PipelineMsgStatus, CsrFunc, SystemFunc, OpClass
+from lizard.core.rtl.messages import DEFAULT_BACKEND_TYPES, PipelineMsgStatus, CsrFunc, SystemFunc, OpClass
 from lizard.msg.codes import ExceptionCode
 from lizard.config.general import *
 from lizard.util.rtl.pipeline_stage import gen_stage, StageInterface, DropControllerInterface
@@ -9,8 +9,8 @@ from lizard.core.rtl.kill_unit import PipelineKillDropController
 from lizard.core.rtl.controlflow import KillType
 
 
-def CSRInterface():
-  return StageInterface(DispatchMsg(), ExecuteMsg()())
+def CSRInterface(types=DEFAULT_BACKEND_TYPES):
+  return StageInterface(types.dispatch(), types.execute())
 
 
 class CSRStage(Model):
@@ -91,10 +91,10 @@ class CSRStage(Model):
     return s.process_in_.hdr_seq.hex()[2:]
 
 
-def CSRDropController():
+def CSRDropController(stage_interface):
+  out = stage_interface.Out
   return PipelineKillDropController(
-      DropControllerInterface(ExecuteMsg(), ExecuteMsg(),
-                              KillType(MAX_SPEC_DEPTH)))
+      DropControllerInterface(out, out, KillType(out.hdr_branch_mask.nbits)))
 
 
-CSR = gen_stage(CSRStage, CSRDropController)
+CSR = gen_stage(CSRStage, CSRDropController, drop_from_stage=True)

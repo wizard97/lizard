@@ -3,7 +3,7 @@ from lizard.config.general import *
 from lizard.core.rtl.backend.alu import ALUStage, ALUDropController
 from lizard.core.rtl.backend.result_reservation import ReserveResultMethod
 from lizard.core.rtl.controlflow import KillType
-from lizard.core.rtl.messages import DispatchMsg, ExecuteMsg
+from lizard.core.rtl.messages import DEFAULT_BACKEND_TYPES
 from lizard.util.rtl.arbiters import ArbiterInterface, PriorityArbiter
 from lizard.util.rtl.interface import IncludeAll, Interface, UseInterface
 from lizard.util.rtl.method import MethodSpec
@@ -20,9 +20,9 @@ ALU_RESULT_SLOTS = 3
 class EarlyWakeupForwardingALU(Model):
   """Execute reserved operations independently of shared writeback grants."""
 
-  def __init__(s):
+  def __init__(s, types=DEFAULT_BACKEND_TYPES):
     slots = ALU_RESULT_SLOTS
-    message = ExecuteMsg()
+    message = types.execute()
     # PyMTL 2 cannot translate field references through an array of structs.
     rd = message._bitfields['rd']
     rd_lo, rd_hi = rd.start, rd.stop
@@ -30,19 +30,19 @@ class EarlyWakeupForwardingALU(Model):
     value = message._bitfields['result']
     value_lo, value_hi = value.start, value.stop
     UseInterface(s, Interface(
-        [ReserveResultMethod()],
-        bases=[IncludeAll(PipelineStageInterface(message, KillType(MAX_SPEC_DEPTH)))]))
+        [ReserveResultMethod(types.preg_nbits)],
+        bases=[IncludeAll(PipelineStageInterface(message, KillType(types.spec_nbits)))]))
     s.require(
-        MethodSpec('in_peek', args=None, rets={'msg': DispatchMsg()},
+        MethodSpec('in_peek', args=None, rets={'msg': types.dispatch()},
                    call=False, rdy=True),
         MethodSpec('in_take', args=None, rets=None, call=True, rdy=False),
-        MethodSpec('wake_next', args={'tag': PREG_IDX_NBITS}, rets=None,
+        MethodSpec('wake_next', args={'tag': types.preg_nbits}, rets=None,
                    call=True, rdy=False),
-        MethodSpec('forward', args={'tag': PREG_IDX_NBITS, 'value': XLEN}, rets=None,
+        MethodSpec('forward', args={'tag': types.preg_nbits, 'value': XLEN}, rets=None,
                    call=True, rdy=False, count=slots + 1),
     )
 
-    s.alu = ALUStage()
+    s.alu = ALUStage(types)
     s.reserved = Wire(slots)
     s.reserved_reg = Register(RegisterInterface(Bits(slots)), reset_value=0)
     s.connect(s.reserved, s.reserved_reg.read_data)
@@ -105,7 +105,7 @@ class EarlyWakeupForwardingALU(Model):
       # The write enable rotates priority only when shared writeback drains a result.
       s.wb_mask_reg.write_data.v = ~((s.wb_grant - 1) | s.wb_grant)
 
-    s.drop = [ALUDropController() for _ in range(slots)]
+    s.drop = [ALUDropController(s.alu.interface) for _ in range(slots)]
     for i in range(slots):
       s.connect(s.occupied[i], s.occupied_reg[i].read_data)
       s.connect(s.result[i], s.result_reg[i].read_data)

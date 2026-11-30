@@ -4,6 +4,7 @@ REPO := $(abspath $(DEMO)/..)
 OUT ?= $(REPO)/build/fpga
 BUILD_ROOT := $(abspath $(OUT))
 CORE_RTL_DIR := $(BUILD_ROOT)/core
+CORE_PROFILE := fpga-small
 PYTHON2 ?= python2
 PYTHON3 ?= python3
 PYMTL_SRC ?=
@@ -18,7 +19,7 @@ EFINITY_PYTHON ?= $(EFINITY_HOME)/bin/python3
 .PHONY: generate generate-ti375 i9 ti375
 
 generate-ti375: CORE_RTL_DIR := $(BUILD_ROOT)/ti375/core
-generate-ti375: CORE_RTL_FLAGS := --alu-issue-time-wakeup
+generate-ti375: CORE_PROFILE := fpga-large
 generate generate-ti375:
 	@test -n "$(PYMTL_SRC)" || { echo "Set PYMTL_SRC to the pinned Cornell PyMTL checkout."; exit 1; }
 	mkdir -p "$(CORE_RTL_DIR)"
@@ -26,11 +27,7 @@ generate generate-ti375:
 	    env -u PYTHONHOME PYTHONNOUSERSITE=1 PYTHONHASHSEED=0 PYTHONDONTWRITEBYTECODE=1 \
 	    XDG_CONFIG_HOME="$(CORE_RTL_DIR)/config" PYTHONPATH="$(REPO):$(PYMTL_SRC):$(PYMTL_DEPS)" \
 	    "$(PYTHON2)" "$(DEMO)/common/gen_rtl.py" \
-	    --native --compact-issue --late-issue-kill $(CORE_RTL_FLAGS) \
-	    --issue 6 --mem-issue 3 --rob 8 --pregs 40 --spec 2 --stores 8 \
-	    --load-slots 2 --store-credits 2 --multiply-stages 2 \
-	    --btb-bits 7 --direction-bits 8 --history-bits 2 \
-	    --history-capture-bits 5 --ras-depth 4 --ras-snapshot-bits 4
+	    --profile "$(CORE_PROFILE)" $(CORE_RTL_FLAGS)
 	"$(PYTHON3)" "$(DEMO)/common/normalize_ports.py" "$(CORE_RTL_DIR)/proc.sv"
 
 i9: generate

@@ -1,15 +1,15 @@
 from pymtl import *
 from lizard.util.rtl.interface import UseInterface
 from lizard.util.rtl.method import MethodSpec
-from lizard.core.rtl.messages import ExecuteMsg, WritebackMsg, PipelineMsgStatus
+from lizard.core.rtl.messages import DEFAULT_BACKEND_TYPES, PipelineMsgStatus
 from lizard.util.rtl.pipeline_stage import gen_stage, StageInterface, DropControllerInterface
 from lizard.core.rtl.kill_unit import PipelineKillDropController
 from lizard.core.rtl.controlflow import KillType
 from lizard.config.general import *
 
 
-def WritebackInterface():
-  return StageInterface(ExecuteMsg(), WritebackMsg())
+def WritebackInterface(types=DEFAULT_BACKEND_TYPES):
+  return StageInterface(types.execute(), types.writeback())
 
 
 class WritebackStage(Model):
@@ -20,7 +20,7 @@ class WritebackStage(Model):
         MethodSpec(
             'dataflow_write',
             args={
-                'tag': PREG_IDX_NBITS,
+                'tag': s.interface.In.rd.nbits,
                 'value': XLEN,
             },
             rets=None,
@@ -56,10 +56,10 @@ class WritebackStage(Model):
     return s.process_in_.hdr_seq.hex()[2:]
 
 
-def WritebackDropController():
+def WritebackDropController(stage_interface):
+  out = stage_interface.Out
   return PipelineKillDropController(
-      DropControllerInterface(WritebackMsg(), WritebackMsg(),
-                              KillType(MAX_SPEC_DEPTH)))
+      DropControllerInterface(out, out, KillType(out.hdr_branch_mask.nbits)))
 
 
-Writeback = gen_stage(WritebackStage, WritebackDropController)
+Writeback = gen_stage(WritebackStage, WritebackDropController, drop_from_stage=True)

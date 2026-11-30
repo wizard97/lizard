@@ -55,20 +55,21 @@ class OutputPipelineAdapterInterface(Interface):
 class PipelineWrapper(Model):
 
   def __init__(s, interface, nstages, InputPipelineAdapter, InternalPipeline,
-               OutputPipelineAdapter, DropController):
+               OutputPipelineAdapter, DropController, types=None):
     UseInterface(s, interface)
 
-    s.input_adapter = InputPipelineAdapter()
+    adapter_args = () if types is None else (types,)
+    s.input_adapter = InputPipelineAdapter(*adapter_args)
     s.internal_pipeline = InternalPipeline()
     s.wrap(s.internal_pipeline, ['in_peek', 'in_take'])
-    s.output_adapter = OutputPipelineAdapter()
+    s.output_adapter = OutputPipelineAdapter(*adapter_args)
     s.KillData = s.input_adapter.interface.KillData
     s.KillArgType = s.interface.KillArgType
 
     # Generate tracking ValidValueManagers which do not drop packets
     # but rather mark them with a dead flag
     s.ValidValueManager = gen_valid_value_manager(DropController, tracking=True)
-    s.vvms = [s.ValidValueManager() for _ in range(nstages)]
+    s.vvms = [s.ValidValueManager(types) for _ in range(nstages)]
 
     # Require the methods of an incoming pipeline stage
     # Name the methods in_peek, in_take

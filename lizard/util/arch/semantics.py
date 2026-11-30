@@ -93,7 +93,7 @@ class RV64GSemantics(object):
     self.isa = rv64g.isa
 
   def reset(s):
-    s.PC = Bits(XLEN, RESET_VECTOR)
+    s.PC = Bits(XLEN, DEFAULT_RESET_VECTOR)
 
   @instr
   def execute_add(s, rd, rs1, rs2):

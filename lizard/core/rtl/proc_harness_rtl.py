@@ -23,7 +23,8 @@ class ProcTestHarness(Model):
                vcd_file,
                use_cached_verilated=False,
                imem_delay=0,
-               dmem_delay=0):
+               dmem_delay=0,
+               config=None):
     s.mbi = MemoryBusInterface(2, 1, 2, 64, 8)
     s.tmb = TestMemoryBusFL(s.mbi, initial_mem, [imem_delay, dmem_delay])
     s.mb = wrap_to_rtl(s.tmb)
@@ -34,7 +35,7 @@ class ProcTestHarness(Model):
 
     TestHarness(
         s,
-        Proc(ProcInterface(), s.mbi.MemMsg),
+        Proc(ProcInterface(), s.mbi.MemMsg, config),
         translate,
         vcd_file,
         use_cached_verilated=use_cached_verilated)
@@ -62,7 +63,8 @@ def run_mem_image(mem_image,
                   trace,
                   use_cached_verilated=False,
                   imem_delay=0,
-                  dmem_delay=0):
+                  dmem_delay=0,
+                  config=None):
 
   def tp(thing):
     if trace:
@@ -94,7 +96,8 @@ def run_mem_image(mem_image,
       vcd_file,
       use_cached_verilated=use_cached_verilated,
       imem_delay=imem_delay,
-      dmem_delay=dmem_delay)
+      dmem_delay=dmem_delay,
+      config=config)
   dut = wrap_to_cl(pth)
 
   curr = 0
@@ -132,11 +135,11 @@ def test_proc2mngr_handler(received_msg, proc2mngr_data, curr):
     return None
 
 
-def mem_image_test(mem_image, translate, vcd_file, max_cycles=200000):
+def mem_image_test(mem_image, translate, vcd_file, max_cycles=200000, config=None):
   run_mem_image(mem_image, translate, vcd_file, max_cycles,
-                test_proc2mngr_handler, True)
+                test_proc2mngr_handler, True, config=config)
 
 
-def asm_test(asm, translate, vcd_file, max_cycles=200000):
+def asm_test(asm, translate, vcd_file, max_cycles=200000, config=None):
   mem_image = assembler.assemble(asm)
-  mem_image_test(mem_image, translate, vcd_file, max_cycles=max_cycles)
+  mem_image_test(mem_image, translate, vcd_file, max_cycles=max_cycles, config=config)

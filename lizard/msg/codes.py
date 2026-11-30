@@ -411,7 +411,7 @@ MtvecMode = bit_enum(
 
 InterruptCode = bit_enum(
     'InterruptCode',
-    bits=MCAUSE_NBITS,
+    bits=DEFAULT_MCAUSE_NBITS,
     USER_SOFTWARE_INTERRUPT=0,
     SUPERVISOR_SOFTWARE_INTERRUPT=1,
     MACHINE_SOFTWARE_INTERRUPT=3,
@@ -422,7 +422,7 @@ InterruptCode = bit_enum(
 
 ExceptionCode = bit_enum(
     'ExceptionCode',
-    bits=MCAUSE_NBITS,
+    bits=DEFAULT_MCAUSE_NBITS,
     INSTRUCTION_ADDRESS_MISALIGNED=0,
     INSTRUCTION_ACCESS_FAULT=1,
     ILLEGAL_INSTRUCTION=2,

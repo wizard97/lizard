@@ -66,10 +66,10 @@ class IssueQueueInterface(Interface):
 class CompactingIssueQueue(Model):
 
   def __init__(s, interface, num_slots, registered_credit,
-               prioritize_ordered=False):
+               prioritize_ordered=False, bypass_last_notification=False):
     UseInterface(s, interface)
     last = num_slots - 1
-    notifications = s.interface.NumNotify
+    notifications = s.interface.NumNotify - int(bypass_last_notification)
     fields = s.interface.SlotType._bitfields
     src0_lo, src0_hi = fields['src0'].start, fields['src0'].stop
     src1_lo, src1_hi = fields['src1'].start, fields['src1'].stop
@@ -146,13 +146,31 @@ class CompactingIssueQueue(Model):
           s.wake1[i][n].v = s.notify_call[n] and s.notify_tag[n] == s.payload[i][src1_lo:src1_hi]
         s.killed[i].v = s.kill_notify_msg.force or (
             (s.payload[i][mask_lo:mask_hi] & s.kill_notify_msg.kill_mask) != 0)
-        s.ready[i].v = s.occupied[i] and s.payload[i][rdy0] and s.payload[i][rdy1]
         s.ordered[i].v = s.payload[i][ordered_bit]
         s.slot[i].v = s.payload[i]
         s.slot[i][mask_lo:mask_hi].v = s.payload[i][mask_lo:mask_hi] & ~s.kill_notify_msg.clear_mask
         s.slot[i][rdy0].v = s.payload[i][rdy0] or s.wake0[i] != 0
         s.slot[i][rdy1].v = s.payload[i][rdy1] or s.wake1[i] != 0
         s.issue[i].v = s.grant[i] and s.remove_call
+
+      if bypass_last_notification:
+
+        @s.combinational
+        def select_ready_with_bypass(i=i):
+          # The result remains forwardable until writeback records readiness.
+          # This notification only participates in this cycle's selection.
+          bypass0 = (s.notify_call[notifications] and
+                     s.notify_tag[notifications] == s.payload[i][src0_lo:src0_hi])
+          bypass1 = (s.notify_call[notifications] and
+                     s.notify_tag[notifications] == s.payload[i][src1_lo:src1_hi])
+          s.ready[i].v = (s.occupied[i] and
+                         (s.payload[i][rdy0] or bypass0) and
+                         (s.payload[i][rdy1] or bypass1))
+      else:
+
+        @s.combinational
+        def select_ready(i=i):
+          s.ready[i].v = s.occupied[i] and s.payload[i][rdy0] and s.payload[i][rdy1]
 
       if prioritize_ordered:
 
