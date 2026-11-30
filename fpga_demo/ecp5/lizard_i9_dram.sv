@@ -7,7 +7,7 @@ module lizard_i9_dram (
     inout wire [31:0] dram_dq
 );
     wire sys_clk, locked;
-    i9_pll_35 pll (.ref_clk(clk), .sys_clk(sys_clk), .locked(locked));
+    i9_pll_40 pll (.ref_clk(clk), .sys_clk(sys_clk), .locked(locked));
     (* async_reg = "true" *) reg [3:0] reset_sync = 0;
     always @(posedge sys_clk or negedge locked)
         if (!locked)
@@ -35,7 +35,8 @@ module lizard_i9_dram (
         .mem_ready(ready), .mem_done(done), .mem_error(1'b0),
         .mem_rdata(address[3] ? rdata[127:64] : rdata[63:0]), .progress(progress)
     );
-    i9_sdram #(.STARTUP_CYCLES(7350), .REFRESH_CYCLES(420)) memory (
+    // Preserve the 210 us startup delay and 12 us refresh interval at 40 MHz.
+    i9_sdram #(.STARTUP_CYCLES(8400), .REFRESH_CYCLES(480)) memory (
         .clk(sys_clk), .reset(reset), .valid(valid), .write(write),
         .addr(address[22:3]), .mask(mask), .wdata(wdata), .ready(ready),
         .done(done), .rdata(rdata), .command(dram_command), .bank(dram_bank),

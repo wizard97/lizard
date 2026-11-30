@@ -12,9 +12,11 @@ from lizard.core.rtl.frontend.decode import Decode, DecodeInterface
 from lizard.core.rtl.backend.rename import Rename, RenameInterface
 from lizard.core.rtl.backend.issue_selector import IssueSelector
 from lizard.core.rtl.backend.issue import Issue, IssueInterface, IssueInOrder, IssueOutOfOrder, IssueOrderedStores
-from lizard.core.rtl.backend.dispatch import Dispatch, DispatchInterface
+from lizard.core.rtl.backend.dispatch import Dispatch, DispatchInterface, ResultReservingDispatch
 from lizard.core.rtl.backend.pipe_selector import PipeSelector
+from lizard.core.rtl.messages import OpClass
 from lizard.core.rtl.backend.alu import ALU
+from lizard.core.rtl.backend.early_wakeup_forwarding_alu import ALU_RESULT_SLOTS, EarlyWakeupForwardingALU
 from lizard.core.rtl.backend.branch import Branch, BranchInterface
 from lizard.core.rtl.backend.csr import CSR, CSRInterface
 from lizard.core.rtl.backend.mem_pipe import LoadStatusSpec, LsuMemPipeInterface, LsuMemPipe, MemDataInterface, MemData
@@ -59,12 +61,15 @@ class Proc(Model):
                MemMsg,
                load_slots=LOAD_SLOTS,
                store_credits=STORE_CREDITS,
-               prioritize_store_addresses=False):
-    """Build the core with the selected memory pipeline options.
+               prioritize_store_addresses=False,
+               alu_issue_time_wakeup=False):
+    """Build the core with the selected memory and issue pipeline options.
 
     ``load_slots`` limits outstanding tagged loads. ``store_credits`` limits
     committed stores waiting for a memory acknowledgment. Store-address
     priority lets a ready store address issue ahead of older loads.
+    ``alu_issue_time_wakeup`` lets dispatch announce a destination as soon
+    as it has reserved space for the ALU result.
     """
     UseInterface(s, interface)
     s.require(
@@ -120,13 +125,13 @@ class Proc(Model):
     DFLOW_NUM_SRC_PORTS = 2
     DFLOW_NUM_DST_PORTS = 1
     DFLOW_NUM_IS_READY_PORTS = 4
-    DFLOW_NUM_FORWARD_PORTS = 1
-    ISSUE_NUM_UDPATED_PORTS = DFLOW_NUM_DST_PORTS + DFLOW_NUM_FORWARD_PORTS
+    DFLOW_NUM_FORWARD_PORTS = ALU_RESULT_SLOTS + 1 if alu_issue_time_wakeup else 1
     s.dflow_interface = DataFlowManagerInterface(
         XLEN, AREG_COUNT, PREG_COUNT, MAX_SPEC_DEPTH, STORE_QUEUE_SIZE,
         DFLOW_NUM_SRC_PORTS, DFLOW_NUM_DST_PORTS, DFLOW_NUM_IS_READY_PORTS,
-        DFLOW_NUM_FORWARD_PORTS)
+        DFLOW_NUM_FORWARD_PORTS, issue_time_wakeup=alu_issue_time_wakeup)
     s.dflow = DataFlowManager(s.dflow_interface)
+    issue_num_updated_ports = s.dflow_interface.NumUpdatedPorts
 
     # Control flow
     s.cflow_interface = ControlFlowManagerInterface(XLEN, INST_IDX_NBITS,
@@ -214,7 +219,7 @@ class Proc(Model):
         s.oo_issue_interface,
         PREG_COUNT,
         NUM_ISSUE_SLOTS,
-        ISSUE_NUM_UDPATED_PORTS,
+        issue_num_updated_ports,
         set_ordered=IssueOutOfOrder)
 
     s.connect_m(s.oo_issue.kill_notify, s.kill_notifier.kill_notify)
@@ -231,7 +236,7 @@ class Proc(Model):
         s.io_issue_interface,
         PREG_COUNT,
         NUM_MEM_ISSUE_SLOTS,
-        num_updated=ISSUE_NUM_UDPATED_PORTS,
+        num_updated=issue_num_updated_ports,
         set_ordered=IssueOrderedStores,
         prioritize_store_addresses=prioritize_store_addresses)
     s.connect_m(s.io_issue.kill_notify, s.kill_notifier.kill_notify)
@@ -245,7 +250,11 @@ class Proc(Model):
     # Dispatch
     ## Dispatch OO
     s.oo_dispatch_interface = DispatchInterface()
-    s.oo_dispatch = Dispatch(s.oo_dispatch_interface)
+    if alu_issue_time_wakeup:
+      s.oo_dispatch = ResultReservingDispatch(
+          s.oo_dispatch_interface, reservation_op_class=OpClass.OP_CLASS_ALU)
+    else:
+      s.oo_dispatch = Dispatch(s.oo_dispatch_interface)
     s.connect_m(s.oo_dispatch.kill_notify, s.kill_notifier.kill_notify)
     s.connect_m(s.oo_issue.peek, s.oo_dispatch.in_peek)
     s.connect_m(s.oo_issue.take, s.oo_dispatch.in_take)
@@ -269,11 +278,17 @@ class Proc(Model):
 
     # Execute
     ## ALU
-    s.alu = ALU()
+    if alu_issue_time_wakeup:
+      s.alu = EarlyWakeupForwardingALU()
+      s.connect_m(s.alu.reserve_result, s.oo_dispatch.reserve_result)
+      s.connect_m(s.dflow.wake_next, s.alu.wake_next)
+      s.connect_m(s.dflow.forward, s.alu.forward)
+    else:
+      s.alu = ALU()
+      s.connect_m(s.dflow.forward[0], s.alu.forward)
     s.connect_m(s.alu.kill_notify, s.kill_notifier.kill_notify)
     s.connect_m(s.alu.in_peek, s.pipe_selector.alu_peek)
     s.connect_m(s.alu.in_take, s.pipe_selector.alu_take)
-    s.connect_m(s.alu.forward, s.dflow.forward[0])
 
     ## Branch
     s.branch_interface = BranchInterface()

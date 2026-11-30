@@ -1,4 +1,4 @@
-// M12L64322A at 25–30 MHz, CAS latency 2. Four 32-bit beats per read
+// M12L64322A at up to 40 MHz, CAS latency 2. Four 32-bit beats per read
 // fill a 16-byte cache line. Writes use two consecutive single-word commands.
 // The board ties DQM low. Partial writes merge the bytes of a preceding read.
 module i9_sdram #(
@@ -27,7 +27,8 @@ module i9_sdram #(
         CAS_WAIT=10, READ_LOW=11, READ_HIGH=12, MERGE=13, WRITE_CMD=14,
         WRITE_HIGH=15, COMPLETE=16, REF_PRE=17, REF_CMD=18, WAIT=19, READ_3=20;
     reg [4:0] state, after_wait;
-    reg [12:0] wait_count;
+    localparam integer WAIT_NBITS = $clog2(STARTUP_CYCLES + 2);
+    reg [WAIT_NBITS-1:0] wait_count;
     reg [8:0] refresh_age;
     reg [3:0] row_open;
     reg [10:0] open_rows [0:3];
@@ -66,7 +67,7 @@ module i9_sdram #(
     always @(posedge clk) begin
         if (reset) begin
             state <= INIT;
-            wait_count <= 13'(STARTUP_CYCLES);
+            wait_count <= WAIT_NBITS'(STARTUP_CYCLES);
             refresh_age <= 0;
             row_open <= 0;
         end else begin
@@ -102,7 +103,7 @@ module i9_sdram #(
                     else
                         state <= PRE_BANK;
                 end
-                // At 30 MHz one period exceeds tRP and tRCD.
+                // At 40 MHz one 25 ns period exceeds tRP and tRCD.
                 PRE_BANK: state <= ACT_ROW;
                 ACT_ROW: begin
                     row_open[req_bank] <= 1;

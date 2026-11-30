@@ -57,6 +57,7 @@ parser.add_argument('--compact-issue', action='store_true')
 parser.add_argument('--late-issue-kill', action='store_true')
 parser.add_argument('--address-pipe', action='store_true')
 parser.add_argument('--prioritize-store-addresses', action='store_true')
+parser.add_argument('--alu-issue-time-wakeup', action='store_true')
 parser.add_argument('--btb-bits', type=int, default=6)
 parser.add_argument('--direction-bits', type=int, default=8)
 parser.add_argument('--history-bits', type=int, default=2)
@@ -132,7 +133,8 @@ for msg, layout in (
     assert {name: (field.start, field.stop) for name, field in msg.bitfields.items()} == layout
 
 cpu = Proc(ProcInterface(), bus.MemMsg,
-           prioritize_store_addresses=args.prioritize_store_addresses)
+           prioritize_store_addresses=args.prioritize_store_addresses,
+           alu_issue_time_wakeup=args.alu_issue_time_wakeup)
 cpu.explicit_modulename = 'proc'
 cpu.elaborate()
 # PyMTL hashes the address of callable constructor arguments into module names.
