@@ -342,7 +342,10 @@ class Proc(Model):
     s.writeback_arbiter_interface = PipelineArbiterInterface(types.execute())
     s.writeback_arbiter = PipelineArbiter(
         s.writeback_arbiter_interface,
-        ['mem', 'alu', 'm_pipe', 'branch', 'csr'])
+        ['mem', 'alu', 'm_pipe', 'branch', 'csr'],
+        oldest_ready=config.oldest_ready_writeback)
+    if config.oldest_ready_writeback:
+      s.connect_m(s.writeback_arbiter.rob_head, s.cflow.get_head)
     s.connect_m(s.writeback_arbiter.alu_peek, s.alu.peek)
     s.connect_m(s.writeback_arbiter.alu_take, s.alu.take)
     s.connect_m(s.writeback_arbiter.csr_peek, s.csr_pipe.peek)

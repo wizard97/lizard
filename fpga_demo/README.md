@@ -6,7 +6,7 @@ The i9 uses `FPGA_SMALL`, and the Ti375 uses `FPGA_LARGE`. In Python, pass `Defa
 
 The i9 timing build sets `ProcConfig.prioritize_store_addresses` to `False`. To enable store-address priority in Python, import `ProcConfig` from `lizard.config.general` and pass `ProcConfig(prioritize_store_addresses=True)` to `Proc`.
 
-The Ti375 timing build enables issue-time ALU wakeup and buffered load forwarding. Both options are off for the i9 timing build. Each build has a separate generated RTL directory. [Buffered load forwarding](../docs/buffered-load-forwarding.md)
+The Ti375 timing build enables issue-time ALU wakeup, buffered load forwarding, and oldest-ready writeback. The i9 timing build uses fixed-priority writeback with both forwarding options off. Override the writeback policy with `CORE_RTL_FLAGS=--oldest-ready-writeback` or `CORE_RTL_FLAGS=--fixed-priority-writeback`. [Buffered load forwarding](../docs/buffered-load-forwarding.md)
 
 Use Python 2.7 and Cornell PyMTL 4a96738724b007cbd684753aed0ac3de5b5dbebb for generation, with the Python 2 dependencies, including `attrs` and `enum34`, on PYMTL_DEPS. The i9 build uses Yosys 0.71+140 (0aea618d4), nextpnr-ecp5 0.11.1-132 (b4faf934), and ecppack from the same OSS CAD Suite installation. The Ti375 build uses licensed Efinity 2026.2.305. Tool and dependency paths are supplied by the caller. The build fetches no dependencies.
 
@@ -17,6 +17,6 @@ The i9 uses an ECP5-45K in CABGA381 at speed grade 6. The board PLL clocks the c
 
     source /path/to/efinity/2026.2/bin/setup.sh
     make -C fpga_demo ti375 OUT=/tmp/lizard-ti375 PYTHON2=/path/to/python2 \
-      PYMTL_SRC=/path/to/pymtl PYMTL_DEPS=/path/to/py27-deps SEED=0 THREADS=6
+      PYMTL_SRC=/path/to/pymtl PYMTL_DEPS=/path/to/py27-deps SEED=0 THREADS=2
 
-Efinity's setup exports a Python 3 environment. The generator runs stock Python 2 with that environment removed. Ti375 builds use the C529 C4 timing model and the original DDR interface and 160 MHz AXI PHY clock. Read the axi0_ACLK Fmax and timing slack in ti375/outflow/lizard_ti375_dram.timing.rpt, total usage in lizard_ti375_dram.place.rpt, and per-hierarchy usage in lizard_ti375_dram.hier_util.rpt.
+Efinity's setup exports a Python 3 environment. The generator runs stock Python 2 with that environment removed. Ti375 builds use the C529 C4 timing model and the original DDR interface and 160 MHz AXI PHY clock. Seed 0 with two routing threads reached 161.342 MHz with +0.052 ns setup and +0.012 ns hold slack at 160 MHz. Read the axi0_ACLK Fmax and timing slack in ti375/outflow/lizard_ti375_dram.timing.rpt, total usage in lizard_ti375_dram.place.rpt, and per-hierarchy usage in lizard_ti375_dram.hier_util.rpt.

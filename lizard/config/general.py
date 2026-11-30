@@ -75,6 +75,9 @@ class ProcConfig(object):
   # Wake dependents and forward registered load data before writeback.
   buffered_load_forwarding = _attr.ib(default=False)
 
+  # Select the ready completion closest to the ROB head for writeback.
+  oldest_ready_writeback = _attr.ib(default=False)
+
   # Allow fetch to redirect to a valid predicted target.
   enable_btb = _attr.ib(default=DEFAULT_ENABLE_BTB)
 
@@ -166,7 +169,8 @@ _DEFAULT_CONFIGS = {
     CoreProfile.FPGA_LARGE: _attr.evolve(
         _FPGA_SMALL_CONFIG,
         alu_issue_time_wakeup=True,
-        buffered_load_forwarding=True),
+        buffered_load_forwarding=True,
+        oldest_ready_writeback=True),
     CoreProfile.ASIC_LARGE: _ASIC_LARGE_CONFIG,
 }
 
