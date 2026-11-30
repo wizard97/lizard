@@ -6,12 +6,14 @@ The flow generates RTL from the checked-out source using a fixed compact profile
 
 Store-address priority is a Python parameter on `Proc`, `prioritize_store_addresses`. It defaults to `False` for the i9 timing build. Pass `True` when instantiating the core to enable it.
 
+The Ti375 timing build enables issue-time ALU wakeup. The i9 timing build uses the default, disabled setting. Both builds use the same compact core parameters and separate generated RTL directories.
+
 Use Python 2.7 and Cornell PyMTL 4a96738724b007cbd684753aed0ac3de5b5dbebb for generation, with the Python 2 dependencies on PYMTL_DEPS. The i9 build uses Yosys 0.71+140 (0aea618d4), nextpnr-ecp5 0.11.1-132 (b4faf934), and ecppack from the same OSS CAD Suite installation. The Ti375 build uses licensed Efinity 2026.2.305. Tool and dependency paths are supplied by the caller. The build fetches no dependencies.
 
     make -C fpga_demo i9 OUT=/tmp/lizard-i9 PYTHON2=/path/to/python2 \
-      PYMTL_SRC=/path/to/pymtl PYMTL_DEPS=/path/to/py27-deps SEED=0 THREADS=2
+      PYMTL_SRC=/path/to/pymtl PYMTL_DEPS=/path/to/py27-deps THREADS=2
 
-The i9 uses an ECP5-45K in CABGA381 at speed grade 6. Read the core clock and resource counts in i9/timing.json. The bitstream is i9/lizard_i9_dram.bit. The 35 MHz clock target is reported independently of place-and-route completion.
+The i9 uses an ECP5-45K in CABGA381 at speed grade 6. The board PLL clocks the core and SDRAM at 40 MHz. The default seed 37 routed at 40.18 MHz with two routing threads. Set SEED to try a different placement. Read the core clock and resource counts in i9/timing.json. The bitstream is i9/lizard_i9_dram.bit.
 
     source /path/to/efinity/2026.2/bin/setup.sh
     make -C fpga_demo ti375 OUT=/tmp/lizard-ti375 PYTHON2=/path/to/python2 \
