@@ -1,0 +1,440 @@
+--- frontend.sv
++++ short-m-frontend.sv
+@@ -212,6 +212,9 @@
+   logic   [   3:0] cflow$register_seq;
+
++  wire [1:0] checkpoint_active, checkpoint_ended;
+   ControlFlowManager_0x33f6c32f1d2eec17 cflow
+   (
++    .checkpoint_active(checkpoint_active),
++    .checkpoint_ended(checkpoint_ended),
+     .commit_call                 ( cflow$commit_call ),
+     .redirect_seq                ( cflow$redirect_seq ),
+@@ -373,6 +376,11 @@
+   wire [1:0] nb_load_tag;
+   wire nb_store_response = mb_recv_1_rdy && mb_recv_1_msg[72];
+-  wire nb_store_draining;
++  wire nb_store_draining = nb_store_response && mflow$mb_recv_call;
+   reg nb_store_pending;
++  always @(posedge clk) begin
++    if (reset) nb_store_pending <= 0;
++    else if (mflow$mb_send_call) nb_store_pending <= 1;
++    else if (nb_store_draining) nb_store_pending <= 0;
++  end
+
+   // mem temporaries
+@@ -403,5 +411,5 @@
+   logic   [   3:0] mem$store_pending_live_mask;
+
+-  nb_mem_pipe #(.LOAD_SLOTS(2), .EXTRA_SEQUENCE_BITS(0)) mem
++  nb_mem_pipe #(.LOAD_SLOTS(2), .EXTRA_SEQUENCE_BITS(0), .ADDRESS_PIPE(ADDRESS_PIPE)) mem
+   (
+     .in_peek_msg              ( mem$in_peek_msg ),
+@@ -1121,4 +1129,6 @@
+   DataFlowManager_0x1225bd8640d43398 dflow
+   (
++    .checkpoint_active(checkpoint_active),
++    .checkpoint_ended(checkpoint_ended),
+     .forward_value$000         ( dflow$forward_value$000 ),
+     .commit_call$000           ( dflow$commit_call$000 ),
+@@ -1529,12 +1539,4 @@
+   assign retired = commit$cflow_commit_call && !commit$write_csr_call$000;
+
+-  assign nb_store_draining = nb_store_response && mflow$mb_recv_call;
+-  always @(posedge clk) begin
+-    if (reset) nb_store_pending <= 0;
+-    else if (mflow$mb_send_call) nb_store_pending <= 1;
+-    else if (nb_store_draining) nb_store_pending <= 0;
+-  end
+-
+-
+ endmodule // proc
+
+@@ -7182,4 +7184,5 @@
+ module ControlFlowManager_0x33f6c32f1d2eec17
+ (
++  output wire [1:0] checkpoint_active, checkpoint_ended,
+   output logic [   4:0] check_kill_kill,
+   output logic  [   0:0] check_redirect_redirect,
+@@ -7681,4 +7684,6 @@
+
+
++  assign checkpoint_active = bmask$read_data;
++  assign checkpoint_ended = clear_mask_ | kill_mask_;
+ endmodule // ControlFlowManager_0x33f6c32f1d2eec17
+
+@@ -12117,4 +12122,5 @@
+   MemRequestStage_0x37fe1de8c60026ae stage
+   (
++    .precomputed_addr         ( 64'b0 ),
+     .process_call             ( stage$process_call ),
+     .send_load_rdy            ( stage$send_load_rdy ),
+@@ -12502,6 +12508,7 @@
+ // PyMTL: lizard.core.rtl.backend.mem_pipe {"interface": "process <C> (in_: Bits(262)) -> (accepted: Bits(1), out: Bits(262))", "precomputed": false}
+ // PyMTL: verilator_xinit = zeros
+-module MemRequestStage_0x37fe1de8c60026ae
++module MemRequestStage_0x37fe1de8c60026ae #(parameter bit PRECOMPUTED = 0)
+ (
++  input logic [63:0] precomputed_addr,
+   input  logic [   0:0] clk,
+   output logic [  63:0] enter_store_address_addr,
+@@ -12588,4 +12595,5 @@
+   // logic for compute_addr()
+   always @ (*) begin
++    addr = PRECOMPUTED ? precomputed_addr : (process_in_[(145)-1:81]+sext_imm);
+     len = (constant_1<<width);
+   end
+@@ -12594,15 +12602,4 @@
+   //
+   // @s.combinational
+-  // def add_displacement():
+-  //         s.addr.v = s.process_in_.rs1 + s.sext_imm
+-
+-  // logic for add_displacement()
+-  always @ (*) begin
+-    addr = (process_in_[(145)-1:81]+sext_imm);
+-  end
+-
+-  // PYMTL SOURCE:
+-  //
+-  // @s.combinational
+   // def compute_can_send():
+   //       if s.process_in_.mem_msg_func == MemFunc.MEM_FUNC_LOAD:
+@@ -14270,4 +14267,5 @@
+   ValidValueManager_0x6a032476e90a9a0e vvm
+   (
++    .discard_input(kill_notify_msg[0] || |(in_peek_msg[79:78] & kill_notify_msg[2:1])),
+     .check_keep      ( vvm$check_keep ),
+     .clk             ( vvm$clk ),
+@@ -14297,5 +14295,6 @@
+   assign process_in_         = in_peek_msg;
+   assign vvm$add_call        = taking;
+-  assign vvm$add_msg         = process_out;
++  assign vvm$add_msg         = {process_out[261:80],
++                                 process_out[79:78] & ~kill_notify_msg[4:3], process_out[77:0]};
+   assign vvm$check_keep      = check_keep;
+   assign vvm$check_out       = check_out;
+@@ -14339,4 +14338,5 @@
+ module ValidValueManager_0x6a032476e90a9a0e
+ (
++  input logic discard_input,
+   input  logic [   0:0] add_call,
+   input  logic [ 261:0] add_msg,
+@@ -14450,5 +14450,5 @@
+   always @ (*) begin
+     if (add_call) begin
+-      val_reg$write_data = 1;
++      val_reg$write_data = !discard_input;
+     end
+     else begin
+@@ -30431,64 +30431,15 @@
+   input  logic [   0:0] reset
+ );
+-
+-  // logic declarations
+-  logic   [  63:0] base_l;
+-  logic   [  63:0] end_s;
+-
+-
+-  // register declarations
+-  logic    [  63:0] end_a;
+-  logic    [  63:0] end_b;
+-  logic    [  63:0] size_a_zext;
+-  logic    [  63:0] size_b_zext;
+-
+-  // localparam declarations
+-  localparam nbits = 64;
+-
+-
+-
+-  // PYMTL SOURCE:
+-  //
+-  // @s.combinational
+-  // def compute_zext_sizes():
+-  //       s.size_a_zext.v = zext(s.check_size_a, s.interface.Base.nbits)
+-  //       s.size_b_zext.v = zext(s.check_size_b, s.interface.Base.nbits)
+-
+-  // logic for compute_zext_sizes()
+-  always @ (*) begin
+-    size_a_zext = { { nbits-4 { 1'b0 } }, check_size_a };
+-    size_b_zext = { { nbits-4 { 1'b0 } }, check_size_b };
+-  end
+-
+-  // PYMTL SOURCE:
+-  //
+-  // @s.combinational
+-  // def compute_ends():
+-  //       # End exclusive
+-  //       s.end_a.v = s.check_base_a + s.size_a_zext
+-  //       s.end_b.v = s.check_base_b + s.size_b_zext
+-
+-  // logic for compute_ends()
+-  always @ (*) begin
+-    end_a = (check_base_a+size_a_zext);
+-    end_b = (check_base_b+size_b_zext);
+-  end
+-
+-  // PYMTL SOURCE:
+-  //
+-  // @s.combinational
+-  // def compute_disjoint():
+-  //       # Since end is exclusive, if it equals start we are still OK
+-  //       s.check_disjoint.v = not (((s.check_base_a >= s.check_base_b) and
+-  //                                  (s.check_base_a < s.end_b)) or
+-  //                                 ((s.check_base_b >= s.check_base_a) and
+-  //                                  (s.check_base_b < s.end_a)))
+-
+-  // logic for compute_disjoint()
+-  always @ (*) begin
+-    check_disjoint = !(((check_base_a >= check_base_b)&&(check_base_a < end_b))||((check_base_b >= check_base_a)&&(check_base_b < end_a)));
+-  end
+-
+-
++  wire [4:0] start_a = {1'b0, check_base_a[3:0]};
++  wire [4:0] start_b = {1'b0, check_base_b[3:0]};
++  wire [4:0] end_a = start_a + {1'b0, check_size_a};
++  wire [4:0] end_b = start_b + {1'b0, check_size_b};
++  wire same_block = check_base_a[63:4] == check_base_b[63:4];
++  wire overlap = (start_a >= start_b && start_a < end_b) ||
++                 (start_b >= start_a && start_b < end_a);
++  // The low nibble suffices within a 16-byte block. Conservatively wait
++  // for a store when either access straddles its block.
++  assign check_disjoint = end_a <= 5'd16 && end_b <= 5'd16 &&
++                          (!same_block || !overlap);
+ endmodule // OverlapChecker_0x5825b400694c561d
+
+@@ -31744,6 +31695,4 @@
+   logic    [   0:0] pc$write_call;
+   logic    [  63:0] pc$write_data;
+-  logic    [  63:0] redirect_address;
+-  logic    [   0:0] redirect_pending;
+
+   // localparam declarations
+@@ -31868,39 +31817,4 @@
+   // PYMTL SOURCE:
+   //
+-  // @s.tick_rtl
+-  // def remember_redirect():
+-  //       # Hold the target while the drop unit waits for the older response.
+-  //       if s.reset:
+-  //         s.redirect_pending.n = 0
+-  //         s.redirect_address.n = 0
+-  //       elif s.check_redirect_redirect:
+-  //         s.redirect_pending.n = not s.advance_f0
+-  //         s.redirect_address.n = s.check_redirect_target
+-  //       elif s.advance_f0:
+-  //         s.redirect_pending.n = 0
+-
+-  // logic for remember_redirect()
+-  always @ (posedge clk) begin
+-    if (reset) begin
+-      redirect_pending <= 0;
+-      redirect_address <= 0;
+-    end
+-    else begin
+-      if (check_redirect_redirect) begin
+-        redirect_pending <= !advance_f0;
+-        redirect_address <= check_redirect_target;
+-      end
+-      else begin
+-        if (advance_f0) begin
+-          redirect_pending <= 0;
+-        end
+-        else begin
+-        end
+-      end
+-    end
+-  end
+-
+-  // PYMTL SOURCE:
+-  //
+   // @s.combinational
+   // def pymtl_is_broken_connect_does_not_work():
+@@ -31930,37 +31844,50 @@
+   // @s.combinational
+   // def handle_redirect():
++  //       # Insert BTB here!
+   //       s.btb_read_key.v = s.pc.read_data
+-  //       s.drop_unit.drop_call.v = s.check_redirect_redirect and s.in_flight.read_data
+-  //       s.pc.write_call.v = s.advance_f0
+   //       if s.check_redirect_redirect:
++  //         # drop if in flight
++  //         s.drop_unit.drop_call.v = s.in_flight.read_data
++  //         # the new PC is the target
+   //         s.pc.write_data.v = s.check_redirect_target
+-  //       elif s.redirect_pending:
+-  //         s.pc.write_data.v = s.redirect_address
+-  //       elif s.btb_read_valid and enable_btb:
+-  //         s.pc.write_data.v = s.btb_read_value
++  //         s.pc.write_call.v = 1
+   //       else:
+-  //         s.pc.write_data.v = s.pc.read_data + ilen_bytes
++  //         s.drop_unit.drop_call.v = 0
++  //         # if we are issuing now, the new PC is just ilen_bytes more than the last one
++  //         if s.btb_read_valid and enable_btb:
++  //           s.pc.write_data.v = s.btb_read_value
++  //         else:
++  //           s.pc.write_data.v = s.pc.read_data + ilen_bytes
++  //         s.pc.write_call.v = s.advance_f0
++
++  // With a delayed fetch, the older request must be dropped before
++  // issuing the redirect target. Remember the exact target meanwhile.
++  logic redirect_pending;
++  logic [63:0] redirect_address;
++
++  always @(posedge clk) begin
++    if (reset) begin
++      redirect_pending <= 0;
++      redirect_address <= 0;
++    end else if (check_redirect_redirect) begin
++      redirect_pending <= !advance_f0;
++      redirect_address <= check_redirect_target;
++    end else if (advance_f0) begin
++      redirect_pending <= 0;
++    end
++  end
+
+-  // logic for handle_redirect()
+   always @ (*) begin
+     btb_read_key = pc$read_data;
+-    drop_unit$drop_call = (check_redirect_redirect&&in_flight$read_data);
++    drop_unit$drop_call = check_redirect_redirect && in_flight$read_data;
+     pc$write_call = advance_f0;
+-    if (check_redirect_redirect) begin
++    if (check_redirect_redirect)
+       pc$write_data = check_redirect_target;
+-    end
+-    else begin
+-      if (redirect_pending) begin
+-        pc$write_data = redirect_address;
+-      end
+-      else begin
+-        if ((btb_read_valid&&enable_btb)) begin
+-          pc$write_data = btb_read_value;
+-        end
+-        else begin
+-          pc$write_data = (pc$read_data+ilen_bytes);
+-        end
+-      end
+-    end
++    else if (redirect_pending)
++      pc$write_data = redirect_address;
++    else if (btb_read_valid && enable_btb)
++      pc$write_data = btb_read_value;
++    else
++      pc$write_data = pc$read_data + ilen_bytes;
+   end
+
+@@ -35984,4 +35911,5 @@
+ module DataFlowManager_0x1225bd8640d43398
+ (
++  input wire [1:0] checkpoint_active, checkpoint_ended,
+   input  logic [   0:0] clk,
+   input  logic [   4:0] commit_areg$000,
+@@ -36938,4 +36866,6 @@
+   SnapshottingFreeList_0x77cbd236bae90ed1 store_ids
+   (
++    .checkpoint_active(checkpoint_active),
++    .checkpoint_ended(checkpoint_ended),
+     .set_state                      ( store_ids$set_state ),
+     .revert_allocs_call             ( store_ids$revert_allocs_call ),
+@@ -66041,5 +65971,6 @@
+ module nb_mem_pipe #(
+     parameter integer LOAD_SLOTS = 2,
+-    parameter integer EXTRA_SEQUENCE_BITS = 0
++    parameter integer EXTRA_SEQUENCE_BITS = 0,
++    parameter bit ADDRESS_PIPE = 0
+ ) (
+     input wire clk, reset,
+@@ -66075,4 +66006,6 @@
+     localparam integer MASK_LOW = 78 + EXTRA_SEQUENCE_BITS;
+     localparam integer STORE_BIT = 247 + EXTRA_SEQUENCE_BITS;
++    localparam integer BASE_LOW = 81 + EXTRA_SEQUENCE_BITS;
++    localparam integer IMM_LOW = 223 + EXTRA_SEQUENCE_BITS;
+     wire [TAG_BITS-1:0] recv_slot = recv_load_tag[TAG_BITS-1:0];
+     reg [LOAD_SLOTS-1:0] pending, dead;
+@@ -66090,6 +66023,10 @@
+                        result_message[MASK_LOW +: 2] & ~clear_mask, result_message[MASK_LOW - 1:0]};
+     wire result_slot_ready = !peek_rdy || take_call;
+-    wire incoming_killed = kill_all || |(in_peek_msg[MASK_LOW +: 2] & kill_mask);
+-    wire incoming_load = !in_peek_msg[STORE_BIT];
++    wire input_killed = kill_all || |(in_peek_msg[MASK_LOW +: 2] & kill_mask);
++    wire [261 + EXTRA_SEQUENCE_BITS:0] issue_message;
++    wire [63:0] issue_address;
++    wire issue_valid;
++    wire issue_killed = kill_all || |(issue_message[MASK_LOW +: 2] & kill_mask);
++    wire issue_load = !issue_message[STORE_BIT];
+     wire receiver_live = pending[recv_slot] && !dead[recv_slot] &&
+                          !kill_all && !(|(load_mask[recv_slot] & kill_mask));
+@@ -66098,7 +66035,39 @@
+     wire request_stage_ready;
+     wire [261 + EXTRA_SEQUENCE_BITS:0] request_message;
+-    wire process_request = in_peek_rdy && !incoming_killed &&
+-                           (incoming_load || (result_slot_ready && !load_result));
+-    assign in_take_call = in_peek_rdy && (incoming_killed || (process_request && request_stage_ready));
++    wire process_request = issue_valid && !issue_killed &&
++                           (issue_load || (result_slot_ready && !load_result));
++    wire issue_take = issue_valid && (issue_killed || (process_request && request_stage_ready));
++
++    if (ADDRESS_PIPE) begin : address_stage
++        reg valid;
++        reg [261 + EXTRA_SEQUENCE_BITS:0] message;
++        reg [63:0] address;
++        wire [20:0] displacement = in_peek_msg[IMM_LOW +: 21];
++        wire space = !valid || issue_take;
++        assign in_take_call = in_peek_rdy && (input_killed || space);
++        assign issue_valid = valid;
++        assign issue_message = message;
++        assign issue_address = address;
++
++        always @(posedge clk) begin
++            if (reset) begin
++                valid <= 0;
++            end else if (space && in_peek_rdy && !input_killed) begin
++                valid <= 1;
++                message <= {in_peek_msg[261 + EXTRA_SEQUENCE_BITS:MASK_LOW + 2],
++                            in_peek_msg[MASK_LOW +: 2] & ~clear_mask, in_peek_msg[MASK_LOW - 1:0]};
++                address <= in_peek_msg[BASE_LOW +: 64] + {{43{displacement[20]}}, displacement};
++            end else begin
++                if (issue_take)
++                    valid <= 0;
++                message[MASK_LOW +: 2] <= message[MASK_LOW +: 2] & ~clear_mask;
++            end
++        end
++    end else begin : direct_address
++        assign in_take_call = issue_take;
++        assign issue_valid = in_peek_rdy;
++        assign issue_message = in_peek_msg;
++        assign issue_address = 64'b0;
++    end
+     wire recycle = core_turnover && (&pending) && recv_load_call;
+     always @* begin
+@@ -66109,7 +66078,7 @@
+     end
+
+-    MemRequestStage_0x37fe1de8c60026ae request_stage (
++    MemRequestStage_0x37fe1de8c60026ae #(.PRECOMPUTED(ADDRESS_PIPE)) request_stage (
+         .clk(clk), .reset(reset), .process_call(process_request),
+-        .process_in_(in_peek_msg), .process_out(request_message),
++        .process_in_(issue_message), .precomputed_addr(issue_address), .process_out(request_message),
+         .process_accepted(request_stage_ready), .send_load_addr(send_load_addr),
+         .send_load_call(send_load_call), .send_load_rdy(send_load_rdy && (!(&pending) || recycle)),
+@@ -66123,5 +66092,5 @@
+
+     wire [261 + EXTRA_SEQUENCE_BITS:0] complete_message = load_result ? load_message[recv_slot] : request_message;
+-    wire [1:0] complete_mask = load_result ? load_mask[recv_slot] : in_peek_msg[MASK_LOW +: 2];
++    wire [1:0] complete_mask = load_result ? load_mask[recv_slot] : issue_message[MASK_LOW +: 2];
+     wire [156 + EXTRA_SEQUENCE_BITS:0] complete_result;
+     MemResponseStage_0x15a6673674dcb750 result_format (
+@@ -66141,5 +66110,5 @@
+                     pending[i] <= 1;
+                     dead[i] <= 0;
+-                    load_mask[i] <= in_peek_msg[MASK_LOW +: 2] & ~clear_mask;
++                    load_mask[i] <= issue_message[MASK_LOW +: 2] & ~clear_mask;
+                     load_message[i] <= request_message;
+                 end else if (pending[i]) begin
+@@ -66162,2 +66131,4 @@
+     end
+ endmodule
++
++// Compacting oldest-ready queue using the generated Lizard issue-slot format.
