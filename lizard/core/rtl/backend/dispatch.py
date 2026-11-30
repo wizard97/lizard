@@ -2,8 +2,9 @@ from pymtl import *
 from lizard.util.rtl.interface import UseInterface
 from lizard.util.rtl.method import MethodSpec
 from lizard.bitutil import clog2
-from lizard.core.rtl.messages import IssueMsg, DispatchMsg, PipelineMsgStatus
-from lizard.util.rtl.pipeline_stage import gen_stage, StageInterface, DropControllerInterface
+from lizard.core.rtl.messages import IssueMsg, DispatchMsg, OpClass, PipelineMsgStatus
+from lizard.core.rtl.backend.alu_reservation import ALUReserveResultMethod
+from lizard.util.rtl.pipeline_stage import gen_stage, StageInterface, DropControllerInterface, PipelineStageInterface
 from lizard.core.rtl.kill_unit import PipelineKillDropController
 from lizard.core.rtl.controlflow import KillType
 from lizard.config.general import *
@@ -71,3 +72,44 @@ def DispatchDropController():
 
 Dispatch = gen_stage(DispatchStage, DispatchDropController,
                      drop_input=NATIVE_CORE and LATE_ISSUE_KILL)
+
+
+class ALUReservingDispatch(Model):
+
+  def __init__(s, dispatch_interface):
+    s.dispatch = Dispatch(dispatch_interface)
+    UseInterface(s, s.dispatch.interface)
+    s.wrap(s.dispatch, ['in_peek', 'in_take'])
+    s.require(*[
+        method.variant(name='in_{}'.format(method.name))
+        for method in PipelineStageInterface(IssueMsg(), None).methods.values()
+    ])
+    s.require(ALUReserveResultMethod())
+    s.connect_m(s.dispatch.peek, s.peek)
+    s.connect_m(s.dispatch.take, s.take)
+    s.connect_m(s.dispatch.kill_notify, s.kill_notify)
+    s.connect(s.dispatch.in_peek_msg, s.in_peek_msg)
+    s.connect(s.in_take_call, s.dispatch.in_take_call)
+
+    s.check = PipelineKillDropController(
+        DropControllerInterface(IssueMsg(), IssueMsg(), KillType(MAX_SPEC_DEPTH)))
+    s.connect(s.check.check_in_, s.in_peek_msg)
+    s.connect(s.check.check_msg, s.kill_notify_msg)
+    s.candidate = Wire(IssueMsg())
+    s.connect(s.candidate, s.in_peek_msg)
+    s.needs_reservation = Wire(1)
+    s.connect(s.reserve_result_tag, s.candidate.rd)
+    s.connect(s.reserve_result_dst_valid, s.candidate.rd_val)
+
+    @s.combinational
+    def admit():
+      s.needs_reservation.v = (
+          s.check.check_keep and
+          s.candidate.hdr_status == PipelineMsgStatus.PIPELINE_MSG_STATUS_VALID and
+          s.candidate.op_class == OpClass.OP_CLASS_ALU)
+      s.dispatch.in_peek_rdy.v = (
+          s.in_peek_rdy and (not s.needs_reservation or s.reserve_result_rdy))
+      s.reserve_result_call.v = s.dispatch.in_take_call and s.needs_reservation
+
+  def line_trace(s):
+    return s.dispatch.line_trace()
