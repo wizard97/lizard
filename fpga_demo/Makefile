@@ -36,7 +36,7 @@ i9: generate
 	    XDG_CONFIG_HOME="$(BUILD_ROOT)/i9/config" "$(YOSYS)" -Q -T -l synth.log -p 'read_verilog -sv $(BUILD_ROOT)/core/proc.sv $(DEMO)/common/lizard_uncached.sv $(DEMO)/ecp5/lizard_i9_dram.sv $(DEMO)/ecp5/i9_sdram.sv $(DEMO)/ecp5/i9_pll_40.v; synth_ecp5 -top lizard_i9_dram -json mapped.json; check -assert'
 	cd "$(BUILD_ROOT)/i9" && \
 	    XDG_CONFIG_HOME="$(BUILD_ROOT)/i9/config" "$(NEXTPNR)" --45k --package CABGA381 --speed 6 --freq 40 \
-	        --seed "$(or $(SEED),37)" --threads "$(THREADS)" --router router1 \
+	        --seed "$(or $(SEED),7)" --threads "$(THREADS)" --router router1 \
 	        --placer-heap-timingweight 45 --timing-allow-fail \
 	        --lpf "$(DEMO)/ecp5/board.lpf" --json mapped.json \
 	        --textcfg routed.config --report timing.json --log route.log

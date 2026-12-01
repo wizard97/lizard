@@ -135,10 +135,12 @@ class Issue(Model):
 
     queue_interface = IssueQueueInterface(
         SlotType(), s.interface.KillArgType, num_updated, ordered=True)
+    # Keep dispatch and same-cycle queue compaction out of rename's ready path.
+    registered_credit = set_ordered in (IssueOutOfOrder, IssueOrderedStores)
     s.iq = CompactingIssueQueue(
         queue_interface,
         num_slots,
-        registered_credit=set_ordered is IssueOutOfOrder,
+        registered_credit=registered_credit,
         prioritize_ordered=prioritize_store_addresses,
         bypass_last_notification=buffered_load_forwarding)
 
