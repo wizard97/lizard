@@ -51,15 +51,18 @@ RAS. The core issues one instruction per cycle.
 make -C fpga_demo/ti375 rtl bitstream sim sim-bram PROFILE=doom32 BUILD=build-doom32
 ```
 
-The flow targets 150 MHz. At seed 7, the unbanked I-cache timing run
-for this configuration routed at
-**114.57 MHz**, with **−2.061 ns setup** and **+0.003 ns hold** slack at
-150 MHz. It uses **273,343 XLRs (75.33%)**, **70 BRAMs (2.60%)**, and
-**16 DSPs (1.19%)**. The critical path runs from the fetch PC through
-next-PC selection to the I-cache lookup-valid register. A final
-programming image requires setup and hold to pass. `PERIOD_NS` and
-`SEED` control the constraint and placement seed. Use a separate build
-directory for each timing attempt.
+The 32 KiB I-cache reads line validity in 32 parallel banks and uses
+the registered lookup address to select the result. At seed 7, the
+banked build routed at **113.19 MHz**, compared with **89.96 MHz** for
+the same build with an unbanked valid-bit lookup. It uses **274,041 XLRs
+(75.52%)**, **70 BRAMs (2.60%)**, and **16 DSPs (1.19%)**. The critical
+path runs from the fetch PC through the BTB and next-PC selection to
+an I-cache bank's validity register.
+
+At the 150 MHz target, the build has **−2.168 ns setup** and **+0.022 ns
+hold** slack. A final programming image requires setup and hold to
+pass. `PERIOD_NS` and `SEED` control the constraint and placement seed.
+Use a separate build directory for each timing attempt.
 
 | Backing memory model | Doom cycles, 3 frames | Doom IPC | Projected FPS at 150 MHz | RV64 Dhrystone IPC |
 | --- | ---: | ---: | ---: | ---: |
@@ -69,9 +72,9 @@ directory for each timing attempt.
 Both replays use the real predictor, both RTL caches, the D-cache hit
 reply bypass, and the LSU's registered load completion. The one-cycle
 model changes the service latency of accepted backing-memory transfers.
-Retirement traces and Doom frame hashes match the reference. The Doom
-replay with nominal DDR4 also matches with the Efinity RAM model. With
-DDR4 modeled at 114 MHz, the projection is **69.02 FPS**.
+Retirement traces and Doom frame hashes match the reference. The
+banked and unbanked versions have identical replay cycles with both
+memory models. With DDR4 modeled at 113 MHz, Doom projects **68.49 FPS**.
 
 ## Baseline measurements
 
