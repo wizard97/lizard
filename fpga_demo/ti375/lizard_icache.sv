@@ -63,7 +63,7 @@ module lizard_icache #(
     wire lookup_valid;
     // Read valid bits in parallel and select the bank with the registered
     // address. This keeps another mux off the next-PC-to-cache request path.
-    if (INDEX_BITS == 10) begin : banked_lookup_valid
+    if (INDEX_BITS == 10 || INDEX_BITS == 11) begin : banked_lookup_valid
         localparam integer BANK_BITS = 5;
         localparam integer ROW_BITS = INDEX_BITS - BANK_BITS;
         localparam integer ROWS = 1 << ROW_BITS;
