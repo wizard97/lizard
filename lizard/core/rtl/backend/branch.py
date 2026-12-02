@@ -45,7 +45,7 @@ class BranchStage(Model):
 
     s.connect(s.process_accepted, 1)
 
-    s.cmp_ = Comparator(ComparatorInterface(data_len))
+    s.cmp_ = Comparator(ComparatorInterface(data_len), chunk_bits=8)
     s.msg_ = Wire(s.interface.In)
     s.msg_imm_ = Wire(imm_len)
     s.imm_ = Wire(data_len)
