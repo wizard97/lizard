@@ -132,6 +132,8 @@ def main():
                     f"  assign next_crossed[{int(index)}] = next_crossed${index};", rtl, flags=re.M)
                 if count != 1:
                     raise RuntimeError(f"Unexpected next_crossed bridge for index {index}")
+            if '`ifdef LIZARD_EFX_PREDICTOR_RAM' in rtl:
+                rtl = '`define LIZARD_EFX_PREDICTOR_RAM\n' + rtl
             Path(name).write_text(rtl)
         elif name == "lizard_dcache.sv":
             Path(name).write_text("`define LIZARD_EFX_BANKS\n" + (source_dir / name).read_text())
