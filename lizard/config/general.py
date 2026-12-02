@@ -60,6 +60,13 @@ class PredictorMode(_Enum):
   GSHARE_PRECOMPUTE = 'gshare-precompute'
 
 
+class StoreForwardingMode(_Enum):
+  """Choose how an eligible load looks up pending stores."""
+
+  SINGLE = 'single'
+  BYTE = 'byte'
+
+
 @_attr.s(frozen=True)
 class ProcConfig(object):
   """Select per-core options at elaboration time.
@@ -81,6 +88,12 @@ class ProcConfig(object):
 
   # Let ready store addresses issue ahead of older loads.
   prioritize_store_addresses = _attr.ib(default=False)
+
+  # Forward loads in cacheable RAM at addresses below 2**N. Zero disables it.
+  store_forward_ram_bits = _attr.ib(default=0)
+
+  # Select one covering store or independently select each requested byte.
+  store_forwarding_mode = _attr.ib(default=StoreForwardingMode.SINGLE)
 
   # Announce the ALU destination when dispatch reserves result capacity.
   alu_issue_time_wakeup = _attr.ib(default=False)
@@ -199,6 +212,8 @@ _DEFAULT_CONFIGS = {
     CoreProfile.FPGA_SMALL: _FPGA_SMALL_CONFIG,
     CoreProfile.FPGA_LARGE: _attr.evolve(
         _FPGA_SMALL_CONFIG,
+        store_forward_ram_bits=23,
+        store_forwarding_mode=StoreForwardingMode.BYTE,
         alu_issue_time_wakeup=True,
         buffered_load_forwarding=True,
         oldest_ready_writeback=True),

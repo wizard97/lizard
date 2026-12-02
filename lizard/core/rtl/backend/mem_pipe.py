@@ -60,21 +60,27 @@ class MemData(Model):
     return incoming
 
 
-def MemRequestInterface(types=DEFAULT_BACKEND_TYPES):
+def MemRequestInterface(types=DEFAULT_BACKEND_TYPES, store_forwarding=False):
+  args = {'in_': types.dispatch(), 'addr': XLEN, 'tag': Bits(2)}
+  rets = {'accepted': Bits(1)}
+  if store_forwarding:
+    args['forward_ready'] = Bits(1)
+    rets['forwarded'] = Bits(1)
   return Interface([
       MethodSpec(
           'process',
-          args={'in_': types.dispatch(), 'addr': XLEN, 'tag': Bits(2)},
-          rets={'accepted': Bits(1)},
+          args=args,
+          rets=rets,
           call=True,
           rdy=False,
       ),
   ])
 
 
-def mem_request_methods(types, seq_nbits):
+def mem_request_methods(types, seq_nbits, store_forwarding):
   return (
-      StorePendingSpec(types.store_count, XLEN, DEFAULT_MEM_SIZE_NBITS, seq_nbits),
+      StorePendingSpec(types.store_count, XLEN, DEFAULT_MEM_SIZE_NBITS,
+                       seq_nbits, XLEN if store_forwarding else None),
       LoadRequestSpec(XLEN, DEFAULT_MEM_SIZE_NBITS),
       EnterStoreAddressSpec(types.store_nbits, XLEN, DEFAULT_MEM_SIZE_NBITS, seq_nbits),
       MethodSpec(
@@ -91,10 +97,11 @@ def mem_request_methods(types, seq_nbits):
 
 class MemRequestStage(Model):
 
-  def __init__(s, interface, seq_nbits=0, types=DEFAULT_BACKEND_TYPES):
+  def __init__(s, interface, seq_nbits=0, types=DEFAULT_BACKEND_TYPES,
+               store_forwarding=False):
     UseInterface(s, interface)
 
-    s.require(*mem_request_methods(types, seq_nbits))
+    s.require(*mem_request_methods(types, seq_nbits, store_forwarding))
     if seq_nbits:
       s.connect(s.store_pending_seq, s.process_in_.hdr_seq)
       s.connect(s.enter_store_address_seq, s.process_in_.hdr_seq)
@@ -121,27 +128,59 @@ class MemRequestStage(Model):
     s.connect(s.store_pending_size, s.len)
     s.connect(s.store_pending_live_mask, s.valid_store_mask_mask)
 
-    @s.combinational
-    def compute_can_send():
-      if s.process_in_.mem_msg_func == MemFunc.MEM_FUNC_LOAD:
-        s.can_send.v = not s.store_pending_pending and s.send_load_rdy
-      else:
-        s.can_send.v = 1
-
     # Accept a request if the memory bus is ready
     s.connect(s.process_accepted, s.can_send)
     # Send a request if we accepted it and are being called
     s.sending_load = Wire(1)
     s.sending_store = Wire(1)
 
-    @s.combinational
-    def compute_sending():
-      if s.process_in_.mem_msg_func == MemFunc.MEM_FUNC_LOAD:
-        s.sending_load.v = s.can_send and s.process_call
-        s.sending_store.v = 0
-      else:
-        s.sending_load.v = 0
-        s.sending_store.v = s.can_send and s.process_call
+    if store_forwarding:
+      s.forward_candidate = Wire(1)
+      s.forward_ready = Wire(1)
+      s.connect(s.forward_candidate, s.store_pending_forward_valid)
+      s.connect(s.forward_ready, s.process_forward_ready)
+
+      @s.combinational
+      def confirm_forwarding():
+        s.process_forwarded.v = (s.process_call and s.can_send and
+                                 s.forward_candidate and
+                                 s.process_in_.mem_msg_func == MemFunc.MEM_FUNC_LOAD)
+
+      @s.combinational
+      def compute_can_send():
+        if s.process_in_.mem_msg_func == MemFunc.MEM_FUNC_LOAD:
+          if s.forward_candidate:
+            s.can_send.v = s.forward_ready
+          else:
+            s.can_send.v = not s.store_pending_pending and s.send_load_rdy
+        else:
+          s.can_send.v = 1
+
+      @s.combinational
+      def compute_sending():
+        if s.process_in_.mem_msg_func == MemFunc.MEM_FUNC_LOAD:
+          s.sending_load.v = s.can_send and s.process_call and not s.forward_candidate
+          s.sending_store.v = 0
+        else:
+          s.sending_load.v = 0
+          s.sending_store.v = s.can_send and s.process_call
+
+    else:
+      @s.combinational
+      def compute_can_send():
+        if s.process_in_.mem_msg_func == MemFunc.MEM_FUNC_LOAD:
+          s.can_send.v = not s.store_pending_pending and s.send_load_rdy
+        else:
+          s.can_send.v = 1
+
+      @s.combinational
+      def compute_sending():
+        if s.process_in_.mem_msg_func == MemFunc.MEM_FUNC_LOAD:
+          s.sending_load.v = s.can_send and s.process_call
+          s.sending_store.v = 0
+        else:
+          s.sending_load.v = 0
+          s.sending_store.v = s.can_send and s.process_call
 
     s.connect(s.send_load_call, s.sending_load)
     s.connect(s.enter_store_address_call, s.sending_store)
@@ -242,7 +281,8 @@ def LsuMemPipeInterface(types=DEFAULT_BACKEND_TYPES):
 
 class LsuMemPipe(Model):
 
-  def __init__(s, interface, slots, seq_nbits=0, types=DEFAULT_BACKEND_TYPES):
+  def __init__(s, interface, slots, seq_nbits=0, types=DEFAULT_BACKEND_TYPES,
+               store_forwarding=False):
     assert 1 <= slots <= 4
     UseInterface(s, interface)
     s.require(
@@ -253,7 +293,8 @@ class LsuMemPipe(Model):
         MemoryControlSpec(),
     )
     slot_bits = clog2(max(2, slots))
-    s.request = MemRequestStage(MemRequestInterface(types), seq_nbits, types)
+    s.request = MemRequestStage(MemRequestInterface(types, store_forwarding),
+                                seq_nbits, types, store_forwarding)
     s.response = MemResponseStage(MemResponseInterface(types))
     s.issue_msg = Wire(types.dispatch())
     s.issue_rdy = Wire(1)
@@ -261,8 +302,21 @@ class LsuMemPipe(Model):
     s.issue_addr = Wire(XLEN)
     s.connect(s.request.process_in_, s.issue_msg)
     s.connect(s.request.process_addr, s.issue_addr)
-    s.connect(s.response.format_data, s.recv_load_data)
     s.wrap(s.request)
+    if store_forwarding:
+      s.forward_candidate = Wire(1)
+      s.forward_result = Wire(1)
+      s.connect(s.forward_candidate, s.store_pending_forward_valid)
+      s.connect(s.forward_result, s.request.process_forwarded)
+
+      @s.combinational
+      def merge_forwarded_result():
+        # A live memory reply has first use of the registered result slot.
+        s.request.process_forward_ready.v = s.result_space and not s.load_result
+        s.response.format_data.v = (s.store_pending_forward_data
+                                    if s.forward_result else s.recv_load_data)
+    else:
+      s.connect(s.response.format_data, s.recv_load_data)
 
     s.slot_tags = [Wire(slot_bits) for _ in range(slots)]
     for i in range(slots):
@@ -357,24 +411,45 @@ class LsuMemPipe(Model):
         s.load_count[next_i].v = (s.load_count[i] + Bits(3, 1)
                                   if s.pending[i] else s.load_count[i])
 
-    @s.combinational
-    def issue():
-      s.incoming_load.v = s.issue_msg.mem_msg_func == MemFunc.MEM_FUNC_LOAD
-      s.incoming_killed.v = s.kill_all or (
-          (s.issue_msg.hdr_branch_mask & s.kill_mask) != 0)
-      s.request.process_call.v = (
-          s.issue_rdy and not s.incoming_killed and
-          ((s.incoming_load and s.tag_found) or
-           (not s.incoming_load and s.result_space and not s.load_result)))
-      s.issue_take.v = (s.issue_rdy and
-                          (s.incoming_killed or (s.request.process_call and
-                                                s.request.process_accepted)))
-      if s.load_result:
-        s.response.format_in_.v = s.recv_msg
-        s.format_mask.v = s.recv_mask
-      else:
-        s.response.format_in_.v = s.issue_msg
-        s.format_mask.v = s.issue_msg.hdr_branch_mask
+    if store_forwarding:
+      @s.combinational
+      def issue():
+        s.incoming_load.v = s.issue_msg.mem_msg_func == MemFunc.MEM_FUNC_LOAD
+        s.incoming_killed.v = s.kill_all or (
+            (s.issue_msg.hdr_branch_mask & s.kill_mask) != 0)
+        s.request.process_call.v = (
+            s.issue_rdy and not s.incoming_killed and
+            ((s.incoming_load and (s.tag_found or s.forward_candidate)) or
+             (not s.incoming_load and s.result_space and not s.load_result)))
+        s.issue_take.v = (s.issue_rdy and
+                            (s.incoming_killed or (s.request.process_call and
+                                                  s.request.process_accepted)))
+        if s.load_result:
+          s.response.format_in_.v = s.recv_msg
+          s.format_mask.v = s.recv_mask
+        else:
+          s.response.format_in_.v = s.issue_msg
+          s.format_mask.v = s.issue_msg.hdr_branch_mask
+
+    else:
+      @s.combinational
+      def issue():
+        s.incoming_load.v = s.issue_msg.mem_msg_func == MemFunc.MEM_FUNC_LOAD
+        s.incoming_killed.v = s.kill_all or (
+            (s.issue_msg.hdr_branch_mask & s.kill_mask) != 0)
+        s.request.process_call.v = (
+            s.issue_rdy and not s.incoming_killed and
+            ((s.incoming_load and s.tag_found) or
+             (not s.incoming_load and s.result_space and not s.load_result)))
+        s.issue_take.v = (s.issue_rdy and
+                            (s.incoming_killed or (s.request.process_call and
+                                                  s.request.process_accepted)))
+        if s.load_result:
+          s.response.format_in_.v = s.recv_msg
+          s.format_mask.v = s.recv_mask
+        else:
+          s.response.format_in_.v = s.issue_msg
+          s.format_mask.v = s.issue_msg.hdr_branch_mask
 
     for i in range(slots):
       s.connect(s.load_msg_reg[i].write_data, s.issue_msg)
@@ -397,16 +472,29 @@ class LsuMemPipe(Model):
         else:
           s.load_mask_reg[i].write_data.v = s.load_mask[i] & ~s.clear_mask
 
-    @s.combinational
-    def update_result():
-      capture = s.load_result or s.enter_store_address_call
-      s.result.write_call.v = not s.reset and capture
-      s.result_valid.write_call.v = capture or s.result_space
-      s.result_valid.write_data.v = capture
-      if capture:
-        s.result_mask.write_data.v = s.format_mask & ~s.clear_mask
-      else:
-        s.result_mask.write_data.v = s.result_mask.read_data & ~s.clear_mask
+    if store_forwarding:
+      @s.combinational
+      def update_result():
+        capture = s.load_result or s.forward_result or s.enter_store_address_call
+        s.result.write_call.v = not s.reset and capture
+        s.result_valid.write_call.v = capture or s.result_space
+        s.result_valid.write_data.v = capture
+        if capture:
+          s.result_mask.write_data.v = s.format_mask & ~s.clear_mask
+        else:
+          s.result_mask.write_data.v = s.result_mask.read_data & ~s.clear_mask
+
+    else:
+      @s.combinational
+      def update_result():
+        capture = s.load_result or s.enter_store_address_call
+        s.result.write_call.v = not s.reset and capture
+        s.result_valid.write_call.v = capture or s.result_space
+        s.result_valid.write_data.v = capture
+        if capture:
+          s.result_mask.write_data.v = s.format_mask & ~s.clear_mask
+        else:
+          s.result_mask.write_data.v = s.result_mask.read_data & ~s.clear_mask
 
     s.displacement = Wire(DECODED_IMM_LEN)
     s.next_addr = Wire(XLEN)
