@@ -28,6 +28,7 @@ def configure_core(args):
         PRIORITIZE_STORE_ADDRESSES=True,
         ALU_ISSUE_TIME_WAKEUP=True,
         BUFFERED_LOAD_FORWARDING=True,
+        EARLY_LOAD_WAKEUP=args.early_load_wakeup,
         WRITEBACK_POLICY='oldest',
         DIV_NSTEPS=32,
     )
@@ -79,6 +80,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', required=True, help='write the generated proc.sv to this path')
     parser.add_argument('--profile', choices=('baseline', 'doom32'), default='baseline')
+    parser.add_argument('--early-load-wakeup', action='store_true')
     parser.add_argument('--mem-issue', type=int,
                         help='override the memory issue queue depth')
     parser.add_argument('--pregs', type=int)
