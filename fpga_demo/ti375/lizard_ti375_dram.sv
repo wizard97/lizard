@@ -48,6 +48,8 @@ module lizard_ti375_dram (
     output          phy_rstn,
     output          ctrl_rstn,
     input           ddr_pll_lock,
+    input           axi_pll_lock, axi_pll_feedback, axi_ref_clk,
+    output          axi_pll_refclk, axi_pll_resetn,
     output          ddr_pll_rstn,
     // Hard DDR control-register interface.
     input           regACLK,
@@ -86,6 +88,8 @@ module lizard_ti375_dram (
     output          regARESETn
 );
     wire clk = axi0_ACLK;
+    assign axi_pll_refclk = axi_ref_clk;
+    assign axi_pll_resetn = ddr_pll_lock;
     // Preserve the hard LPDDR4 controller's qualified initialization sequence.
     assign cfg_sel = 0;
     assign cfg_reset = 0;
@@ -93,7 +97,15 @@ module lizard_ti375_dram (
     assign phy_rstn = ddr_pll_lock;
     assign ctrl_rstn = ddr_pll_lock;
     assign ddr_pll_rstn = 1;
-    assign axi0_ARESETn = ddr_pll_lock;
+    // Release AXI reset synchronously once both PLLs are locked.
+    wire axi_locked = ddr_pll_lock && axi_pll_lock;
+    (* async_reg = "true" *) reg [2:0] axi_reset_pipe = 0;
+    always @(posedge clk or negedge axi_locked)
+        if (!axi_locked)
+            axi_reset_pipe <= 0;
+        else
+            axi_reset_pipe <= {axi_reset_pipe[1:0], 1'b1};
+    assign axi0_ARESETn = axi_reset_pipe[2];
     assign regARESETn = ddr_pll_lock;
     assign {regARADDR, regARID, regARLEN, regARSIZE, regARBURST, regARVALID} = '0;
     assign {regAWADDR, regAWID, regAWLEN, regAWSIZE, regAWBURST, regAWVALID} = '0;

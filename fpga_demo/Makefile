@@ -36,7 +36,7 @@ i9: generate
 	    XDG_CONFIG_HOME="$(BUILD_ROOT)/i9/config" "$(YOSYS)" -Q -T -l synth.log -p 'read_verilog -sv $(BUILD_ROOT)/core/proc.sv $(DEMO)/common/lizard_uncached.sv $(DEMO)/ecp5/lizard_i9_dram.sv $(DEMO)/ecp5/i9_sdram.sv $(DEMO)/ecp5/i9_pll_40.v; synth_ecp5 -top lizard_i9_dram -json mapped.json; check -assert'
 	cd "$(BUILD_ROOT)/i9" && \
 	    XDG_CONFIG_HOME="$(BUILD_ROOT)/i9/config" "$(NEXTPNR)" --45k --package CABGA381 --speed 6 --freq 40 \
-	        --seed "$(or $(SEED),7)" --threads "$(THREADS)" --router router1 \
+	        --seed "$(or $(SEED),11)" --threads "$(THREADS)" --router router1 \
 	        --placer-heap-timingweight 45 --timing-allow-fail \
 	        --lpf "$(DEMO)/ecp5/board.lpf" --json mapped.json \
 	        --textcfg routed.config --report timing.json --log route.log
@@ -46,4 +46,4 @@ ti375: generate-ti375
 	@test -n "$(EFINITY_HOME)" || { echo "Source the pinned Efinity bin/setup.sh."; exit 1; }
 	"$(EFINITY_PYTHON)" "$(DEMO)/ti375/build_efinity.py" \
 	    --proc "$(BUILD_ROOT)/ti375/core/proc.sv" --out "$(BUILD_ROOT)/ti375" \
-	    --seed "$(or $(SEED),0)" --threads "$(THREADS)"
+	    --seed "$(or $(SEED),23)" --threads "$(THREADS)"
