@@ -12,6 +12,7 @@ from fpga_demo.rtl_ports import add_board_ports
 from lizard.bitutil import clog2
 from lizard.config import general
 from lizard.config.performance import profile_settings
+from fpga_demo.predictor_ram import map_predictor_memories
 
 
 def configure_core(args):
@@ -31,6 +32,12 @@ def configure_core(args):
         EARLY_LOAD_WAKEUP=args.early_load_wakeup,
         WRITEBACK_POLICY='oldest',
         DIV_NSTEPS=32,
+        PREDICTOR_MODE=args.predictor,
+        SPLIT_BRANCH_RESOLUTION=args.split_branch_resolution or args.predictor != 'baseline',
+        RAS_BRAM=args.ras_mode != 'registers',
+        FAST_BTB_INDEX_BITS=args.fast_btb_bits,
+        FAST_BTB_RAW_INDEX=args.fast_btb_raw_index,
+        LATE_BTB_INDEX_BITS=args.late_btb_bits,
     )
     if args.profile == 'doom32':
         settings.update(
@@ -52,6 +59,7 @@ def configure_core(args):
         ('NUM_MEM_ISSUE_SLOTS', args.mem_issue),
         ('PREG_COUNT', args.pregs),
         ('DIRECTION_INDEX_BITS', args.direction_bits),
+        ('HISTORY_BITS', args.history_bits),
         ('HISTORY_CAPTURE_BITS', args.history_capture_bits),
         ('RAS_DEPTH', args.ras_depth),
         ('RAS_SNAPSHOT_BITS', args.ras_snapshot_bits),
@@ -81,19 +89,34 @@ def main():
     parser.add_argument('--out', required=True, help='write the generated proc.sv to this path')
     parser.add_argument('--profile', choices=('baseline', 'doom32'), default='baseline')
     parser.add_argument('--early-load-wakeup', action='store_true')
+    parser.add_argument('--split-branch-resolution', action='store_true')
     parser.add_argument('--mem-issue', type=int,
                         help='override the memory issue queue depth')
     parser.add_argument('--pregs', type=int)
-    parser.add_argument('--direction-bits', type=int, choices=(8, 9, 10))
+    parser.add_argument('--direction-bits', type=int, choices=range(8, 13))
+    parser.add_argument('--history-bits', type=int, choices=range(1, 13))
     parser.add_argument('--history-capture-bits', type=int, choices=(5, 7, 8))
+    parser.add_argument('--ras-mode', choices=('registers', 'early-bram'))
     parser.add_argument('--ras-depth', type=int, choices=(4, 8))
     parser.add_argument('--ras-snapshot-bits', type=int, choices=(4, 8))
+    parser.add_argument('--predictor', choices=('baseline', 'fast', 'gshare',
+                        'gshare-btb', 'gshare-direct', 'gshare-precompute'), default='baseline')
+    parser.add_argument('--fast-btb-bits', type=int, choices=range(5, 11), default=7)
+    parser.add_argument('--fast-btb-raw-index', action='store_true')
+    parser.add_argument('--late-btb-bits', type=int, choices=(0, 8, 9, 10, 11, 12), default=10)
     args = parser.parse_args()
+    if args.ras_mode is None:
+        args.ras_mode = 'early-bram' if args.predictor == 'gshare-precompute' else 'registers'
+    if args.ras_mode != 'registers' and args.predictor == 'baseline':
+        parser.error('BRAM RAS mode requires a pipelined predictor')
     if args.mem_issue is not None and args.mem_issue < 2:
         parser.error('At least two memory issue queue slots are required')
     if args.pregs is not None and args.pregs < 33:
         parser.error('At least one spare physical register is required')
     configure_core(args)
+    if not (general.HISTORY_BITS <= general.DIRECTION_INDEX_BITS and
+            general.HISTORY_CAPTURE_BITS <= general.DIRECTION_INDEX_BITS):
+        parser.error('History and capture widths must fit the direction index')
 
     # Import after configuring the parameters captured by these modules.
     from lizard.core.rtl.proc import Proc, ProcInterface
@@ -124,6 +147,8 @@ def main():
     verilog.translate(cpu, text)
     rtl = re.sub(r'\b(?:wire|reg)\b', 'logic', text.getvalue())
     rtl = re.sub(r'^`default_nettype[^\n]*\n', '', rtl, flags=re.M)
+    if args.predictor != 'baseline':
+        rtl = map_predictor_memories(rtl, cpu.btb)
     with open(args.out, 'w') as out:
         out.write(add_board_ports(rtl))
 

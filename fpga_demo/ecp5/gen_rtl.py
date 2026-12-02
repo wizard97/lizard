@@ -61,6 +61,13 @@ parser.add_argument('--history-bits', type=int, default=2)
 parser.add_argument('--history-capture-bits', type=int, default=0)
 parser.add_argument('--ras-depth', type=int, choices=(0, 2, 4, 8), default=4)
 parser.add_argument('--ras-snapshot-bits', type=int, default=5)
+parser.add_argument('--predictor', choices=('baseline', 'fast', 'gshare',
+                    'gshare-btb', 'gshare-direct', 'gshare-precompute'), default='baseline')
+parser.add_argument('--fast-btb-bits', type=int, choices=range(5, 11), default=7)
+parser.add_argument('--fast-btb-raw-index', action='store_true')
+parser.add_argument('--late-btb-bits', type=int, choices=range(0, 13), default=8)
+parser.add_argument('--ras-mode', choices=('registers', 'early-bram'), default='registers')
+parser.add_argument('--split-branch-resolution', action='store_true')
 parser.add_argument('--stores', type=int, default=4)
 parser.add_argument('--store-credits', type=int, default=2)
 parser.add_argument('--load-slots', type=int, choices=(1, 2, 4), default=2)
@@ -87,6 +94,13 @@ if profile_args.profile:
     }
     parser.set_defaults(**{option: settings[name] for option, name in options.items()})
 args = parser.parse_args()
+if args.predictor != 'baseline' and (not args.native or args.no_btb):
+    parser.error('Pipelined prediction requires the native core and BTB.')
+if args.ras_mode == 'early-bram' and args.predictor == 'baseline':
+    parser.error('BRAM RAS mode requires a pipelined predictor.')
+if args.predictor not in ('baseline', 'fast') and not (
+        args.history_bits and args.history_capture_bits):
+    parser.error('Pipelined direction prediction requires history and capture bits.')
 if args.prioritize_store_addresses and not (args.native and args.compact_issue):
     parser.error('Store address prioritization requires the native compact queue.')
 if args.early_load_wakeup and not (args.native and args.compact_issue and
@@ -125,6 +139,12 @@ if args.native:
     general.ALU_ISSUE_TIME_WAKEUP = args.alu_issue_time_wakeup
     general.BUFFERED_LOAD_FORWARDING = args.buffered_load_forwarding
     general.EARLY_LOAD_WAKEUP = args.early_load_wakeup
+    general.PREDICTOR_MODE = args.predictor
+    general.SPLIT_BRANCH_RESOLUTION = args.split_branch_resolution or args.predictor != 'baseline'
+    general.FAST_BTB_INDEX_BITS = args.fast_btb_bits
+    general.FAST_BTB_RAW_INDEX = args.fast_btb_raw_index
+    general.LATE_BTB_INDEX_BITS = args.late_btb_bits
+    general.RAS_BRAM = args.ras_mode == 'early-bram'
     general.MUL_NSTAGES = args.multiply_stages
     general.BTB_INDEX_BITS = args.btb_bits
     general.DIRECTION_INDEX_BITS = args.direction_bits
@@ -193,6 +213,9 @@ verilog.translate(cpu, source)
 # Match upstream gen_verilog.py's SystemVerilog conversion.
 rtl = re.sub(r'\b(?:wire|reg)\b', 'logic', source.getvalue())
 rtl = re.sub(r'^`default_nettype[^\n]*\n', '', rtl, flags=re.M)
+if args.predictor != 'baseline':
+    from fpga_demo.predictor_ram import map_predictor_memories
+    rtl = map_predictor_memories(rtl, cpu.btb)
 if args.split_ports:
     from fpga_demo.rtl_ports import add_board_ports
     rtl = add_board_ports(rtl)

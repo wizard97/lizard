@@ -10,10 +10,15 @@ VERILATOR ?= verilator
 JOBS ?= 2
 EFINITY_THREADS ?= 4
 PROFILE ?= baseline
+ifeq ($(PROFILE),baseline)
+CPU_ARGS ?= --predictor gshare-precompute --fast-btb-bits 8 --direction-bits 8 --history-bits 2 --history-capture-bits 5 --late-btb-bits 8 --ras-mode early-bram
+PERIOD_NS ?= 6.49350649351
+else
 CPU_ARGS ?=
+PERIOD_NS ?= 6.66666666667
+endif
 ICACHE_INDEX ?= $(if $(filter doom32,$(PROFILE)),11,10)
 DCACHE_INDEX ?= 11
-PERIOD_NS ?= 6.66666666667
 SEED ?= 7
 EFINITY_PYTHON ?= $(EFINITY_HOME)/bin/python3
 TOP := lizard_ti375_timing
@@ -31,7 +36,7 @@ $(OUT)/configuration: FORCE | $(OUT)
 	@printf '%s\n' '$(PROFILE)|$(CPU_ARGS)|$(ICACHE_INDEX)|$(DCACHE_INDEX)|$(PERIOD_NS)|$(SEED)|$(EFINITY_THREADS)' > "$@.tmp"
 	@cmp -s "$@.tmp" "$@" && rm "$@.tmp" || mv "$@.tmp" "$@"
 
-$(OUT)/proc.sv: gen_rtl.py ../rtl_ports.py $(CPU_SRC) $(OUT)/configuration | $(OUT)
+$(OUT)/proc.sv: gen_rtl.py ../predictor_ram.py ../rtl_ports.py $(CPU_SRC) $(OUT)/configuration | $(OUT)
 	env -u PYTHONHOME PYTHONHASHSEED=0 PYTHONPATH="$(ROOT)$${PYTHONPATH:+:$$PYTHONPATH}" \
 		$(PYTHON2) gen_rtl.py --out "$@" --profile "$(PROFILE)" $(CPU_ARGS)
 

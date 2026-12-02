@@ -25,6 +25,7 @@ CLOCK_KHZ_35 := 35000
 SYS_KHZ := $(CLOCK_KHZ_$(CLOCK))
 SYS_MHZ := $(firstword $(subst ., ,$(CLOCK)))
 ICACHE_INDEX ?= 10
+ICACHE_RTL ?= lizard_icache.sv
 DCACHE_INDEX ?= 10
 CACHE ?= classic
 ifeq ($(CLOCK),31.5)
@@ -43,9 +44,9 @@ endif
 ifeq ($(CACHE),split)
 CACHE_FLAGS := -DI9_SPLIT_CACHE
 CACHE_CPU_ARGS := --split-ports
-CORE := $(OUT)/proc.sv lizard_icache.sv ../ti375/lizard_dcache.sv ../ti375/lizard_cached.sv
+CORE := $(OUT)/proc.sv $(ICACHE_RTL) ../ti375/lizard_dcache.sv ../ti375/lizard_cached.sv
 else ifeq ($(CACHE),classic)
-CORE := $(OUT)/proc.sv lizard_icache.sv $(OUT)/lizard_dcache.sv lizard_cached.sv
+CORE := $(OUT)/proc.sv $(ICACHE_RTL) $(OUT)/lizard_dcache.sv lizard_cached.sv
 else
 $(error CACHE must be classic or split)
 endif
@@ -69,10 +70,10 @@ $(OUT):
 	mkdir -p "$@"
 
 $(CONFIG): FORCE | $(OUT)
-	@printf '%s\n' '$(CLOCK)|$(ICACHE_INDEX)|$(DCACHE_INDEX)|$(CPU_ARGS)|$(SEED)|$(CACHE)|$(REQUEST_BYPASS)' > "$@.tmp"
+	@printf '%s\n' '$(CLOCK)|$(ICACHE_INDEX)|$(DCACHE_INDEX)|$(CPU_ARGS)|$(SEED)|$(CACHE)|$(REQUEST_BYPASS)|$(ICACHE_RTL)' > "$@.tmp"
 	@cmp -s "$@.tmp" "$@" && rm "$@.tmp" || mv "$@.tmp" "$@"
 
-$(OUT)/proc.sv: gen_rtl.py ../rtl_ports.py $(CPU_SRC) $(CONFIG) | $(OUT)
+$(OUT)/proc.sv: gen_rtl.py ../predictor_ram.py ../rtl_ports.py $(CPU_SRC) $(CONFIG) | $(OUT)
 	cd "$(OUT)" && env -u PYTHONHOME PYTHONHASHSEED=0 PYTHONPATH="$(ROOT)$${PYTHONPATH:+:$$PYTHONPATH}" \
 		$(PYTHON2) "$(CURDIR)/gen_rtl.py" $(CPU_ARGS) $(CACHE_CPU_ARGS)
 
