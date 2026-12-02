@@ -62,14 +62,20 @@ keeps the classic D-cache's empty request FIFO bypass. The 16 KiB I-cache
 uses the same four-way RTL as the Ti375 with 16-byte lines. The D-cache is
 16 KiB.
 
-Seed 11 closed every clock constraint with **34.79 MHz** routed CPU
-Fmax and **+2.024 ns** CPU setup slack, using **33,464 logic cells
-(76.3%)**, **96 of 108 BRAMs**, and **16 DSPs**. At the same PLL clock,
+Seed 11 closed every clock constraint with **36.07 MHz** routed CPU
+Fmax and **+3.045 ns** CPU setup slack, using **33,841 logic cells
+(77.2%)**, **96 of 108 BRAMs**, and **16 DSPs**. At the same PLL clock,
 the same core with the direct-mapped I-cache reached **18.35 FPS** and
 **34.21 MHz** Fmax, using 36,244 logic cells and 93 BRAMs. The
 28-workload throughput geomean improved by **3.86%**.
 The RV64 Dhrystone replay reached **0.704 IPC** and **1.279 DMIPS/MHz**.
 The 31.5 MHz release measured **17.67 FPS**.
+
+For a store queue forwarding trial, append `--store-load-forwarding`
+to `CPU_ARGS` for the 32.5 MHz profile. It improved LZ4 throughput
+by **1.46%** and the 28-workload geomean by **0.11%**, with Doom at
+**18.99 FPS** in both builds. The option raises mapped logic use to
+36,502 cells, so the playable default keeps it disabled.
 
 ```bash
 make -C fpga_demo/ecp5 bitstream sim flash BUILD=build-fast CLOCK=32.5 JOBS=2 SEED=11 \
