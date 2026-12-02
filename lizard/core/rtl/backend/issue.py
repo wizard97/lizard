@@ -138,16 +138,17 @@ class Issue(Model):
     queue_interface = IssueQueueInterface(
         SlotType(), s.interface.KillArgType, num_updated, ordered=True)
     if NATIVE_CORE and COMPACT_ISSUE:
+      late_load_wakeup = BUFFERED_LOAD_FORWARDING and not EARLY_LOAD_WAKEUP
       # Keep dispatch and same-cycle queue compaction out of rename's ready path.
       registered_credit = set_ordered in (IssueOutOfOrder, IssueOrderedStores)
       if PRIORITIZE_STORE_ADDRESSES and set_ordered is IssueOrderedStores:
         s.iq = CompactIssueQueue(queue_interface, num_slots, registered_credit,
                                  LATE_ISSUE_KILL, prioritize_ordered=True,
-                                 bypass_last_notification=BUFFERED_LOAD_FORWARDING)
+                                 bypass_last_notification=late_load_wakeup)
       else:
         s.iq = CompactIssueQueue(queue_interface, num_slots, registered_credit,
                                  LATE_ISSUE_KILL,
-                                 bypass_last_notification=BUFFERED_LOAD_FORWARDING)
+                                 bypass_last_notification=late_load_wakeup)
     else:
       s.iq = CompactingIssueQueue(queue_interface, make_kill, num_slots,
                                   bypass_ready)

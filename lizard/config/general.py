@@ -62,4 +62,5 @@ PRIORITIZE_STORE_ADDRESSES = False
 # Enable only before elaborating a native compact-issue profile.
 ALU_ISSUE_TIME_WAKEUP = False
 BUFFERED_LOAD_FORWARDING = False
+EARLY_LOAD_WAKEUP = False
 WRITEBACK_POLICY = 'fixed'

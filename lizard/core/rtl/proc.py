@@ -116,7 +116,8 @@ class Proc(Model):
         XLEN, AREG_COUNT, PREG_COUNT, MAX_SPEC_DEPTH, STORE_QUEUE_SIZE,
         DFLOW_NUM_SRC_PORTS, DFLOW_NUM_DST_PORTS, DFLOW_NUM_IS_READY_PORTS,
         DFLOW_NUM_FORWARD_PORTS, issue_time_wakeup=ALU_ISSUE_TIME_WAKEUP,
-        buffered_load_forwarding=BUFFERED_LOAD_FORWARDING)
+        buffered_load_forwarding=BUFFERED_LOAD_FORWARDING,
+        early_load_wakeup=EARLY_LOAD_WAKEUP)
     s.dflow = DataFlowManager(s.dflow_interface, NATIVE_CORE)
     issue_num_updated_ports = s.dflow_interface.NumUpdatedPorts
 
@@ -336,6 +337,8 @@ class Proc(Model):
     s.connect_m(s.mem_data.enter_store_data, s.mflow.enter_store_data)
 
     ### Loads and AGU
+    if EARLY_LOAD_WAKEUP:
+      assert NATIVE_CORE and COMPACT_ISSUE
     s.mem_interface = MemInterface()
     if NATIVE_CORE:
       if prioritize_store_addresses:
@@ -348,6 +351,8 @@ class Proc(Model):
       s.connect(s.mem.recv_tag, s.mflow.recv_load_tag)
       s.connect(s.mem.core_turnover, s.core_turnover)
       s.connect(s.live_loads, s.mem.live_loads)
+      if EARLY_LOAD_WAKEUP:
+        s.connect_m(s.dflow.wake_load_next, s.mem.wake_load_next)
     else:
       s.mem = Mem(s.mem_interface)
     s.connect_m(s.mem.in_peek, s.io_dispatch.peek)

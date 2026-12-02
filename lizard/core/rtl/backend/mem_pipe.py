@@ -1,7 +1,7 @@
 from pymtl import *
 from lizard.util.rtl.interface import UseInterface
 from lizard.util.rtl.method import MethodSpec
-from lizard.core.rtl.messages import MemFunc, DispatchMsg, ExecuteMsg
+from lizard.core.rtl.messages import MemFunc, DispatchMsg, ExecuteMsg, PipelineMsgStatus
 from lizard.util.rtl.pipeline_stage import gen_stage, StageInterface, PipelineStageInterface
 from lizard.util.rtl.killable_pipeline_wrapper import InputPipelineAdapterInterface, OutputPipelineAdapterInterface, PipelineWrapper
 from lizard.util import line_block
@@ -458,6 +458,14 @@ class TaggedMem(Model):
         MethodSpec('in_take', args=None, rets=None, call=True, rdy=False),
         MethodSpec('recv_load', args=None, rets={'data': XLEN},
                    call=True, rdy=True))
+    if EARLY_LOAD_WAKEUP:
+      s.require(
+          MethodSpec(
+              'wake_load_next',
+              args={'tag': PREG_IDX_NBITS},
+              rets=None,
+              call=True,
+              rdy=False))
     slot_bits = clog2(max(2, slots))
     s.send_tag = OutPort(2)
     s.live_loads = OutPort(3)
@@ -520,6 +528,17 @@ class TaggedMem(Model):
       s.recv_load_call.v = s.recv_load_rdy and (
           not s.receiver_live or s.result_space)
       s.load_result.v = s.recv_load_call and s.receiver_live
+
+    if EARLY_LOAD_WAKEUP:
+      # Use the returning request's metadata directly. The wakeup pulse
+      # qualifies the same edge that captures the formatted load value.
+      s.connect(s.wake_load_next_tag, s.recv_msg.rd)
+
+      @s.combinational
+      def notify_accepted_load():
+        s.wake_load_next_call.v = (
+            s.load_result and s.recv_msg.rd_val and
+            s.recv_msg.hdr_status == PipelineMsgStatus.PIPELINE_MSG_STATUS_VALID)
 
     @s.combinational
     def find_slot():

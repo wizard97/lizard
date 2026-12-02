@@ -17,7 +17,8 @@ class DataFlowManagerInterface(Interface):
 
   def __init__(s, dlen, naregs, npregs, nsnapshots, nstore_queue, num_src_ports,
                num_dst_ports, num_is_ready_ports, num_forward_ports,
-               issue_time_wakeup=False, buffered_load_forwarding=False):
+               issue_time_wakeup=False, buffered_load_forwarding=False,
+               early_load_wakeup=False):
     s.DataLen = dlen
     s.NumAregs = naregs
     s.NumPregs = npregs
@@ -30,6 +31,9 @@ class DataFlowManagerInterface(Interface):
     s.NumForwardPorts = num_forward_ports + int(buffered_load_forwarding)
     s.IssueTimeWakeup = issue_time_wakeup
     s.BufferedLoadForwarding = buffered_load_forwarding
+    s.EarlyLoadWakeup = early_load_wakeup
+    if early_load_wakeup:
+      assert buffered_load_forwarding and issue_time_wakeup
     s.NumUpdatedPorts = (num_dst_ports +
                          (2 if issue_time_wakeup else num_forward_ports) +
                          int(buffered_load_forwarding))
@@ -146,7 +150,15 @@ class DataFlowManagerInterface(Interface):
                 call=True,
                 rdy=False,
             ),
-        ] if issue_time_wakeup else []) + [
+        ] if issue_time_wakeup else []) + ([
+            MethodSpec(
+                'wake_load_next',
+                args={'tag': s.Preg},
+                rets=None,
+                call=True,
+                rdy=False,
+            ),
+        ] if early_load_wakeup else []) + [
             MethodSpec(
                 'get_updated',
                 args=None,
@@ -210,7 +222,8 @@ class DataFlowManagerInterface(Interface):
         ordering_chains=[
             [
                 'is_ready', 'write', 'forward'
-            ] + (['wake_next'] if issue_time_wakeup else []) + [
+            ] + (['wake_next'] if issue_time_wakeup else []) +
+            (['wake_load_next'] if early_load_wakeup else []) + [
                 'get_updated', 'get_src',
                 'get_dst', 'valid_store_mask', 'get_store_id', 'free_store_id',
                 'commit', 'read', 'reset_cl_forwarded', 'snapshot',
@@ -233,6 +246,7 @@ class DataFlowManager(Model):
     num_dst_ports = s.interface.NumDstPorts
     num_is_ready_ports = s.interface.NumIsReadyPorts
     buffered_load_forwarding = s.interface.BufferedLoadForwarding
+    early_load_wakeup = s.interface.EarlyLoadWakeup
     num_forward_ports = (s.interface.NumForwardPorts -
                          int(buffered_load_forwarding))
 
@@ -434,8 +448,18 @@ class DataFlowManager(Model):
       load_port = num_forward_ports
       load_update = s.interface.NumUpdatedPorts - 1
       s.load_forward_valid = Wire(1)
-      s.connect(s.get_updated_tags[load_update], s.forward_tag[load_port])
-      s.connect(s.get_updated_valid[load_update], s.load_forward_valid)
+      if early_load_wakeup:
+        s.early_load_valid = Wire(1)
+        s.connect(s.get_updated_tags[load_update], s.wake_load_next_tag)
+        s.connect(s.get_updated_valid[load_update], s.early_load_valid)
+
+        @s.combinational
+        def qualify_early_load_wakeup():
+          s.early_load_valid.v = (
+              s.wake_load_next_call and s.wake_load_next_tag != s.ZERO_TAG)
+      else:
+        s.connect(s.get_updated_tags[load_update], s.forward_tag[load_port])
+        s.connect(s.get_updated_valid[load_update], s.load_forward_valid)
 
       @s.combinational
       def check_load_forward():
@@ -480,6 +504,10 @@ class DataFlowManager(Model):
       s.connect(s.ready_table.write_call[i + num_dst_ports],
                 s.get_dst_need_writeback[i])
 
+    # A new issue entry can arrive after an early load's notification
+    # and before the buffered value reaches writeback.
+    enqueue_forward_ports = num_forward_ports + int(early_load_wakeup)
+
     # is_ready
     s.read_muxes_ready = [Mux(Bits(1), 2) for _ in range(num_is_ready_ports)]
     s.is_ready_is_zero_tag = [Wire(1) for _ in range(num_is_ready_ports)]
@@ -501,7 +529,7 @@ class DataFlowManager(Model):
           # Port zero is the current execution result and retains its
           # notification. The other ports hold readable buffered results.
           s.is_ready_ready[i].v = s.read_muxes_ready[i].mux_out
-          for port in range(1, num_forward_ports):
+          for port in range(1, enqueue_forward_ports):
             if s.forward_call[port] and s.forward_tag[port] == s.is_ready_tag[i]:
               s.is_ready_ready[i].v = 1
       else:
