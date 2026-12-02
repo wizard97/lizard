@@ -9,6 +9,7 @@ from lizard.core.rtl.csr_manager import CSRManager, CSRManagerInterface
 from lizard.util.rtl.cam import RandomReplacementCAM, CAMInterface
 from lizard.core.rtl.frontend.fetch import Fetch, FetchInterface
 from lizard.core.rtl.frontend.branch_predictor import BranchPredictor
+from lizard.core.rtl.frontend.pipelined_predictor import PipelinedBranchPredictor
 from lizard.core.rtl.frontend.decode import Decode, DecodeInterface
 from lizard.core.rtl.backend.rename import Rename, RenameInterface
 from lizard.core.rtl.backend.issue_selector import IssueSelector
@@ -122,10 +123,9 @@ class Proc(Model):
     issue_num_updated_ports = s.dflow_interface.NumUpdatedPorts
 
     # Control flow
-    s.cflow_interface = ControlFlowManagerInterface(XLEN, INST_IDX_NBITS,
-                                                    SPEC_IDX_NBITS,
-                                                    SPEC_MASK_NBITS,
-                                                    STORE_IDX_NBITS)
+    s.cflow_interface = ControlFlowManagerInterface(
+        XLEN, INST_IDX_NBITS, SPEC_IDX_NBITS, SPEC_MASK_NBITS, STORE_IDX_NBITS,
+        split_branch_resolution=SPLIT_BRANCH_RESOLUTION)
     if NATIVE_CORE:
       s.cflow = ControlFlowManager(s.cflow_interface, RESET_VECTOR, True)
       s.connect(s.dflow.active_branches, s.cflow.active_branches)
@@ -174,7 +174,17 @@ class Proc(Model):
     s.connect_m(s.db_send, s.csr.debug_send)
 
     # BTB
-    if NATIVE_CORE:
+    if NATIVE_CORE and PREDICTOR_MODE != 'baseline':
+      direction_bits = 0 if PREDICTOR_MODE == 'fast' else DIRECTION_INDEX_BITS
+      target_bits = (LATE_BTB_INDEX_BITS if PREDICTOR_MODE in
+                     ('gshare-btb', 'gshare-direct', 'gshare-precompute') else 0)
+      s.btb = PipelinedBranchPredictor(
+          CAMInterface(XLEN, XLEN), FAST_BTB_INDEX_BITS, direction_bits,
+          HISTORY_BITS, RAS_DEPTH, RAS_SNAPSHOT_BITS, HISTORY_CAPTURE_BITS,
+          target_bits, FAST_BTB_RAW_INDEX,
+          indirect_targets_only=PREDICTOR_MODE == 'gshare-precompute',
+          ras_bram=RAS_BRAM)
+    elif NATIVE_CORE:
       s.btb = BranchPredictor(CAMInterface(XLEN, XLEN), BTB_INDEX_BITS,
                               DIRECTION_INDEX_BITS, HISTORY_BITS, RAS_DEPTH,
                               RAS_SNAPSHOT_BITS, HISTORY_CAPTURE_BITS)
@@ -188,6 +198,10 @@ class Proc(Model):
     s.connect_m(s.mb_send_0, s.fetch.mem_send)
     s.connect_m(s.cflow.check_redirect, s.fetch.check_redirect)
     s.connect_m(s.btb.read, s.fetch.btb_read)
+    if NATIVE_CORE and PREDICTOR_MODE != 'baseline':
+      for name in ('late_direction_valid', 'late_taken', 'late_target_valid',
+                   'late_target', 'late_ras_used'):
+        s.connect(getattr(s.fetch, name), getattr(s.btb, name))
 
     # Decode
     s.decode_interface = DecodeInterface()
@@ -313,6 +327,8 @@ class Proc(Model):
       s.connect(s.btb.write_pop, s.branch.ras_hint_pop)
       s.connect(s.btb.branch_redirect, s.cflow.branch_mispredict)
       s.connect(s.btb.commit_redirect, s.cflow.commit_flush)
+      if PREDICTOR_MODE == 'gshare-precompute':
+        s.connect(s.btb.write_indirect, s.branch.btb_indirect_indirect)
 
     ## CSR
     s.csr_pipe_interface = CSRInterface()

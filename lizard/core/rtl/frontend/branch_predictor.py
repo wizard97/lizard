@@ -65,7 +65,7 @@ class ReturnStackUpdate(Model):
 
 class ReturnAddressStack(Model):
 
-  def __init__(s, depth, address_bits, snapshot_bits):
+  def __init__(s, depth, address_bits, snapshot_bits, snapshot_ram=None):
     word_bits = address_bits - 2
     stack_bits = depth * word_bits
     count_bits = clog2nz(depth + 1)
@@ -99,17 +99,19 @@ class ReturnAddressStack(Model):
     s.count = Wire(count_bits)
     s.resolved_stack = Wire(stack_bits)
     s.resolved_count = Wire(count_bits)
-    s.connect(s.spec.stack, s.stack)
-    s.connect(s.spec.count, s.count)
+    s.active_stack = Wire(stack_bits)
+    s.active_count = Wire(count_bits)
+    s.connect(s.spec.stack, s.active_stack)
+    s.connect(s.spec.count, s.active_count)
     s.connect(s.resolved.stack, s.resolved_stack)
     s.connect(s.resolved.count, s.resolved_count)
     s.capture = Wire(snapshot_bits)
     s.restore = Wire(snapshot_bits)
     s.recovery_hit = Wire(1)
     s.top = Wire(word_bits)
-    s.snapshot = [Wire(shadow_bits) for _ in range(snapshots)]
-    s.snapshot_pc = [Wire(word_bits) for _ in range(snapshots)]
     s.snapshot_valid = [Wire(1) for _ in range(snapshots)]
+    s.snapshot_write = Wire(1)
+    s.invalidating = Wire(1)
 
     @s.combinational
     def lookup():
@@ -117,44 +119,112 @@ class ReturnAddressStack(Model):
           snapshot_hi:snapshot_end]
       s.restore.v = s.write_key[2:snapshot_hi] ^ s.write_key[
           snapshot_hi:snapshot_end]
-      s.recovery_hit.v = s.snapshot_valid[s.restore] and (
-          s.snapshot_pc[s.restore] == s.write_key[2:address_bits])
       s.resolved.push.v = s.write_call and s.write_push
       s.resolved.pop.v = s.write_call and s.write_pop
-      s.valid.v = s.hint.is_return and s.count != 0
-      s.top.v = s.stack[0:word_bits]
+      s.valid.v = s.hint.is_return and s.active_count != 0
+      s.top.v = s.active_stack[0:word_bits]
       s.target.v = zext(s.top, XLEN) << 2
+      s.invalidating.v = (s.reset or s.clear_call or s.branch_redirect or
+                          s.commit_redirect)
+      s.snapshot_write.v = (not s.invalidating and s.read_accept and
+                            s.hint.is_branch)
 
     @s.tick_rtl
-    def track():
-      if s.reset or s.clear_call:
-        s.stack.n = 0
-        s.count.n = 0
-        s.resolved_stack.n = 0
-        s.resolved_count.n = 0
-      else:
-        s.resolved_stack.n = s.resolved.next_stack
-        s.resolved_count.n = s.resolved.next_count
-        if s.branch_redirect or s.commit_redirect:
-          if s.branch_redirect and not s.commit_redirect and s.recovery_hit:
-            s.stack.n = s.snapshot[s.restore][0:stack_bits]
-            s.count.n = s.snapshot[s.restore][stack_bits:shadow_bits]
-          else:
-            s.stack.n = s.resolved.next_stack
-            s.count.n = s.resolved.next_count
-        elif s.read_accept:
-          s.stack.n = s.spec.next_stack
-          s.count.n = s.spec.next_count
-
-    @s.tick_rtl
-    def checkpoints():
-      if s.reset or s.clear_call or s.branch_redirect or s.commit_redirect:
+    def checkpoint_validity():
+      if s.invalidating:
         for i in range(snapshots):
           s.snapshot_valid[i].n = 0
-      elif s.read_accept and s.hint.is_branch:
+      elif s.snapshot_write:
         s.snapshot_valid[s.capture].n = 1
-        s.snapshot_pc[s.capture].n = s.read_key[2:address_bits]
-        s.snapshot[s.capture].n = concat(s.spec.next_count, s.spec.next_stack)
+
+    if snapshot_ram is None:
+      s.snapshot = [Wire(shadow_bits) for _ in range(snapshots)]
+      s.snapshot_pc = [Wire(word_bits) for _ in range(snapshots)]
+      @s.combinational
+      def lookup_snapshot():
+        s.active_stack.v = s.stack
+        s.active_count.v = s.count
+        s.recovery_hit.v = s.snapshot_valid[s.restore] and (
+            s.snapshot_pc[s.restore] == s.write_key[2:address_bits])
+
+      @s.tick_rtl
+      def write_snapshot():
+        if s.snapshot_write:
+          s.snapshot_pc[s.capture].n = s.read_key[2:address_bits]
+          s.snapshot[s.capture].n = concat(s.spec.next_count, s.spec.next_stack)
+
+      @s.tick_rtl
+      def track():
+        if s.reset or s.clear_call:
+          s.stack.n = 0
+          s.count.n = 0
+          s.resolved_stack.n = 0
+          s.resolved_count.n = 0
+        else:
+          s.resolved_stack.n = s.resolved.next_stack
+          s.resolved_count.n = s.resolved.next_count
+          if s.branch_redirect or s.commit_redirect:
+            if s.branch_redirect and not s.commit_redirect and s.recovery_hit:
+              s.stack.n = s.snapshot[s.restore][0:stack_bits]
+              s.count.n = s.snapshot[s.restore][stack_bits:shadow_bits]
+            else:
+              s.stack.n = s.resolved.next_stack
+              s.count.n = s.resolved.next_count
+          elif s.read_accept:
+            s.stack.n = s.spec.next_stack
+            s.count.n = s.spec.next_count
+    else:
+      entry_bits = shadow_bits + word_bits
+      s.checkpoint_ram = snapshot_ram(snapshot_bits, entry_bits)
+      s.connect(s.checkpoint_ram.read_addr, s.restore)
+      s.connect(s.checkpoint_ram.write_addr, s.capture)
+      s.connect(s.checkpoint_ram.write_call, s.snapshot_write)
+      s.restore_pending = Wire(1)
+      s.restore_valid = Wire(1)
+      s.restore_pc = Wire(word_bits)
+
+      @s.combinational
+      def snapshot_data():
+        s.checkpoint_ram.write_data.v = concat(s.read_key[2:address_bits],
+                                               s.spec.next_count,
+                                               s.spec.next_stack)
+        s.recovery_hit.v = (s.restore_pending and s.restore_valid and
+                           s.checkpoint_ram.read_data[shadow_bits:entry_bits] ==
+                           s.restore_pc)
+        # Restore lands with the first possible I-cache reply after redirect.
+        # Bypass the RAM result to prediction and the stack update that cycle.
+        s.active_stack.v = s.stack
+        s.active_count.v = s.count
+        if s.recovery_hit:
+          s.active_stack.v = s.checkpoint_ram.read_data[0:stack_bits]
+          s.active_count.v = s.checkpoint_ram.read_data[stack_bits:shadow_bits]
+
+      @s.tick_rtl
+      def track():
+        if s.reset or s.clear_call:
+          s.stack.n = 0
+          s.count.n = 0
+          s.resolved_stack.n = 0
+          s.resolved_count.n = 0
+          s.restore_pending.n = 0
+          s.restore_valid.n = 0
+        else:
+          s.resolved_stack.n = s.resolved.next_stack
+          s.resolved_count.n = s.resolved.next_count
+          s.restore_pending.n = s.branch_redirect and not s.commit_redirect
+          if s.branch_redirect:
+            s.restore_valid.n = s.snapshot_valid[s.restore]
+            s.restore_pc.n = s.write_key[2:address_bits]
+
+          if s.branch_redirect or s.commit_redirect:
+            s.stack.n = s.resolved.next_stack
+            s.count.n = s.resolved.next_count
+          elif s.read_accept:
+            s.stack.n = s.spec.next_stack
+            s.count.n = s.spec.next_count
+          elif s.restore_pending:
+            s.stack.n = s.active_stack
+            s.count.n = s.active_count
 
 
 class BranchPredictor(Model):

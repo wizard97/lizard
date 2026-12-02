@@ -5,6 +5,7 @@ from lizard.util.rtl.drop_unit import DropUnit, DropUnitInterface
 from lizard.util.rtl.register import Register, RegisterInterface
 from lizard.mem.rtl.memory_bus import MemMsgType, MemMsgStatus
 from lizard.core.rtl.messages import FetchMsg, PipelineMsgStatus
+from lizard.core.rtl.frontend.imm_decoder import ImmDecoder, ImmDecoderInterface, ImmType
 from lizard.msg.codes import ExceptionCode
 from lizard.config.general import *
 from lizard.util.rtl.pipeline_stage import PipelineStageInterface
@@ -86,6 +87,103 @@ class Fetch(Model):
     s.advance_f0 = Wire(1)
     s.redirect_pending = Wire(1)
     s.redirect_address = Wire(xlen)
+    s.launch_redirect = Wire(1)
+    s.launch_target = Wire(xlen)
+
+    if NATIVE_CORE and PREDICTOR_MODE != 'baseline':
+      s.late_direction_valid = InPort(1)
+      s.late_taken = InPort(1)
+      s.late_target_valid = InPort(1)
+      s.late_target = InPort(xlen)
+      s.late_ras_used = InPort(1)
+      s.late_pending = Wire(1)
+      s.late_redirect = Wire(1)
+      s.late_successor = Wire(xlen)
+      s.late_inst = Wire(ilen)
+      s.late_is_conditional = Wire(1)
+      s.late_is_jal = Wire(1)
+      s.late_is_jalr = Wire(1)
+      s.late_candidate = Wire(1)
+      s.direct_jumps = Wire(1)
+      s.relative_target = Wire(xlen)
+      s.relative_fallthrough = Wire(xlen)
+      s.corrected_valid = Wire(1)
+      s.corrected_successor = Wire(xlen)
+      s.late_immediate = ImmDecoder(ImmDecoderInterface(xlen))
+      s.connect(s.late_inst, s.fetch_msg.read_data.inst)
+      s.connect(s.direct_jumps, int(PREDICTOR_MODE in ('gshare-direct', 'gshare-precompute')))
+
+      if PREDICTOR_MODE == 'gshare-precompute':
+        s.connect(s.late_immediate.decode_inst, s.inst_from_mem)
+
+        @s.combinational
+        def early_immediate():
+          s.late_immediate.decode_type_.v = (ImmType.IMM_TYPE_J if s.inst_from_mem[0:7] == 0x6f
+                                            else ImmType.IMM_TYPE_B)
+
+        @s.tick_rtl
+        def capture_relative_target():
+          if s.prediction_accept:
+            s.relative_target.n = s.pc.read_data + s.late_immediate.decode_imm
+            s.relative_fallthrough.n = s.pc.read_data + ilen_bytes
+      else:
+        s.connect(s.late_immediate.decode_inst, s.late_inst)
+
+        @s.combinational
+        def late_immediate():
+          s.late_immediate.decode_type_.v = (ImmType.IMM_TYPE_J if s.late_is_jal
+                                            else ImmType.IMM_TYPE_B)
+          s.relative_target.v = s.fetch_msg.read_data.hdr_pc + s.late_immediate.decode_imm
+          s.relative_fallthrough.v = s.fetch_msg.read_data.hdr_pc + ilen_bytes
+
+      @s.combinational
+      def check_late_prediction():
+        s.late_is_conditional.v = s.late_inst[0:7] == 0x63
+        s.late_is_jal.v = s.late_inst[0:7] == 0x6f
+        s.late_is_jalr.v = s.late_inst[0:7] == 0x67 and s.late_inst[12:15] == 0
+        s.late_candidate.v = 0
+        s.late_successor.v = s.fetch_msg.read_data.pc_succ
+        if s.late_is_conditional and s.late_direction_valid:
+          s.late_candidate.v = 1
+          if s.late_taken:
+            s.late_successor.v = s.relative_target
+          else:
+            s.late_successor.v = s.relative_fallthrough
+        elif s.late_is_jal and s.direct_jumps:
+          s.late_candidate.v = 1
+          s.late_successor.v = s.relative_target
+        elif (s.late_is_jal or s.late_is_jalr) and s.late_target_valid and not s.late_ras_used:
+          s.late_candidate.v = 1
+          s.late_successor.v = s.late_target
+        s.late_redirect.v = (s.late_pending and s.fetch_val.read_data and
+                             not s.check_redirect_redirect and s.late_candidate and
+                             s.late_successor != s.fetch_msg.read_data.pc_succ)
+
+      @s.combinational
+      def route_late_prediction():
+        s.launch_redirect.v = s.check_redirect_redirect or s.late_redirect
+        s.launch_target.v = (s.check_redirect_target if s.check_redirect_redirect
+                             else s.late_successor)
+        # The branch itself is still valid for decode and rename.
+        s.peek_msg.v = s.fetch_msg.read_data
+        if s.late_redirect:
+          s.peek_msg.pc_succ.v = s.late_successor
+        elif s.corrected_valid:
+          s.peek_msg.pc_succ.v = s.corrected_successor
+
+      @s.tick_rtl
+      def remember_late_prediction():
+        # The RAM result belongs to the instruction accepted on the prior edge.
+        s.late_pending.n = not s.reset and s.prediction_accept
+        if s.reset or s.check_redirect_redirect or s.take_call or s.fetch_msg.write_call:
+          s.corrected_valid.n = 0
+        elif s.late_redirect:
+          s.corrected_valid.n = 1
+          s.corrected_successor.n = s.late_successor
+    else:
+      s.connect(s.launch_redirect, s.check_redirect_redirect)
+      s.connect(s.launch_target, s.check_redirect_target)
+      s.connect(s.peek_msg, s.fetch_msg.read_data)
 
     @s.combinational
     def handle_advance():
@@ -99,19 +197,19 @@ class Fetch(Model):
       if s.reset:
         s.redirect_pending.n = 0
         s.redirect_address.n = 0
-      elif s.check_redirect_redirect:
+      elif s.launch_redirect:
         s.redirect_pending.n = not s.advance_f0
-        s.redirect_address.n = s.check_redirect_target
+        s.redirect_address.n = s.launch_target
       elif s.advance_f0:
         s.redirect_pending.n = 0
 
     @s.combinational
     def handle_redirect():
       s.btb_read_key.v = s.pc.read_data
-      s.drop_unit.drop_call.v = s.check_redirect_redirect and s.in_flight.read_data
+      s.drop_unit.drop_call.v = s.launch_redirect and s.in_flight.read_data
       s.pc.write_call.v = s.advance_f0
-      if s.check_redirect_redirect:
-        s.pc.write_data.v = s.check_redirect_target
+      if s.launch_redirect:
+        s.pc.write_data.v = s.launch_target
       elif s.redirect_pending:
         s.pc.write_data.v = s.redirect_address
       elif s.btb_read_valid and enable_btb:
@@ -121,7 +219,6 @@ class Fetch(Model):
 
     s.connect(s.in_flight.write_data, 1)
     s.connect(s.in_flight.write_call, s.advance_f0)
-    s.connect(s.peek_msg, s.fetch_msg.read_data)
     if NATIVE_CORE:
       s.prediction_inst = OutPort(ILEN)
       s.prediction_accept = OutPort(1)

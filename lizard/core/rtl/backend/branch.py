@@ -7,7 +7,7 @@ from lizard.bitutil import clog2
 from lizard.core.rtl.messages import DispatchMsg, ExecuteMsg, BranchType, OpClass
 from lizard.util.rtl.pipeline_stage import gen_stage, StageInterface, DropControllerInterface
 from lizard.core.rtl.kill_unit import PipelineKillDropController
-from lizard.core.rtl.controlflow import KillType
+from lizard.core.rtl.controlflow import KillType, branch_resolution_args
 from lizard.config.general import *
 
 
@@ -28,13 +28,8 @@ class BranchStage(Model):
     s.require(
         MethodSpec(
             'cflow_redirect',
-            args={
-                'seq': Bits(seq_idx_nbits),
-                'spec_idx': Bits(spec_idx_len),
-                'branch_mask': Bits(speculative_mask_nbits),
-                'target': Bits(data_len),
-                'force': Bits(1),
-            },
+            args=branch_resolution_args(data_len, seq_idx_nbits, spec_idx_len,
+                                        speculative_mask_nbits, SPLIT_BRANCH_RESOLUTION),
             rets={},
             call=True,
             rdy=False,
@@ -69,6 +64,15 @@ class BranchStage(Model):
       def return_hint():
         s.ras_hint_push.v = s.msg_.op_class == OpClass.OP_CLASS_JUMP and s.msg_.jump_msg_ras_push
         s.ras_hint_pop.v = s.msg_.op_class == OpClass.OP_CLASS_JUMP and s.msg_.jump_msg_ras_pop
+
+    if PREDICTOR_MODE == 'gshare-precompute':
+      s.require(MethodSpec('btb_indirect', args={'indirect': Bits(1)},
+                           rets=None, call=False, rdy=False))
+
+      @s.combinational
+      def indirect_jump():
+        s.btb_indirect_indirect.v = (s.msg_.op_class == OpClass.OP_CLASS_JUMP and
+                                     s.msg_.rs1_val)
 
     s.connect(s.process_accepted, 1)
 
@@ -109,7 +113,18 @@ class BranchStage(Model):
     s.connect(s.cflow_redirect_spec_idx, s.msg_.hdr_spec)
     s.connect(s.cflow_redirect_seq, s.msg_.hdr_seq)
     s.connect(s.cflow_redirect_branch_mask, s.msg_.hdr_branch_mask)
-    s.connect(s.cflow_redirect_target, s.branch_target_)
+    if SPLIT_BRANCH_RESOLUTION:
+      s.connect(s.cflow_redirect_taken, s.cmp_.exec_res)
+      s.connect(s.cflow_redirect_taken_target, s.branch_target_pcimm_)
+      s.connect(s.cflow_redirect_fallthrough, s.branch_target_fallthrough_)
+
+      @s.combinational
+      def classify_resolution():
+        s.cflow_redirect_conditional.v = s.msg_.op_class == OpClass.OP_CLASS_BRANCH
+        s.cflow_redirect_jump_target.v = (s.branch_target_rs1imm_ if s.msg_.rs1_val
+                                         else s.branch_target_pcimm_)
+    else:
+      s.connect(s.cflow_redirect_target, s.branch_target_)
     s.connect(s.cflow_redirect_force, 0)
     s.connect(s.cflow_redirect_call, s.process_call)
 
