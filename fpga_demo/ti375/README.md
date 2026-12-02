@@ -12,7 +12,9 @@ counters, two history bits, 32 history captures, and a 256-entry late
 indirect target table. Fetch precomputes direct branch targets. The
 four-entry RAS predicts in the first cycle and stores its recovery
 snapshots in block RAM. The core uses oldest-ready writeback, buffered
-load forwarding, and store-address priority.
+load result forwarding, and store-address priority. Its store queue can
+also assemble a load's value from older stores before they commit when
+the stores cover all requested bytes and their data is ready.
 The wrapper uses a 32 KiB four-way I-cache with 64-byte lines and a
 32 KiB banked write-back D-cache with 16-byte lines. The I-cache reads
 all four ways in parallel and returns an instruction on a hit one cycle
@@ -86,18 +88,19 @@ memory models. With DDR4 modeled at 113 MHz, Doom projects **68.49 FPS**.
 
 ## Default measurements
 
-Seed 13 reached **161.39 MHz** routed Fmax with **+0.043 ns setup** and
-**+0.026 ns hold** slack at a 6.239 ns clock constraint. The design uses
-**79,964 XLRs (22.04%)**, **78 BRAMs (2.90%)**, and **16 DSPs (1.19%)**.
-The previous 16 KiB direct-mapped build reached **160.26 MHz** at seed 7
-and used 80,986 XLRs and 60 BRAMs.
+Seed 7 reached **161.34 MHz** routed Fmax with **+0.041 ns setup** and
+**+0.035 ns hold** slack at a 6.239 ns clock constraint. The design uses
+**84,223 XLRs (23.21%)**, **78 BRAMs (2.90%)**, and **16 DSPs (1.19%)**.
+With store queue forwarding disabled, the previous release reached
+161.39 MHz at seed 13 and used 79,964 XLRs.
 
 The replay uses nominal DDR4 timing with serialized 8-byte transfers.
-Geometric-mean throughput across 28 benchmarks improved by **12.69%**
-with the four-way build modeled at 160 MHz and the prior build at
-154 MHz. The three scored Doom frames took **5,632,259 cycles** for
-**0.640 IPC** and **85.22 projected FPS**. The 500-iteration RV64
-Dhrystone replay took **182,277 cycles** for **0.859 IPC**.
+At 160 MHz, store queue forwarding improves geometric-mean throughput
+by **0.48%** across 28 workloads. LZ4 drops from **31,519,161 to
+29,415,213 cycles** and reaches **0.578 IPC**. The three scored Doom
+frames take **5,633,581 cycles** for **0.640 IPC** and **85.20 projected
+FPS**. The 500-iteration RV64 Dhrystone replay takes **175,803 cycles**
+for **0.890 IPC** and **1.619 DMIPS/MHz**.
 The Ti375 timing harness exposes the memory interfaces and omits the
 game peripherals.
 

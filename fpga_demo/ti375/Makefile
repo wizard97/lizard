@@ -11,11 +11,11 @@ JOBS ?= 2
 EFINITY_THREADS ?= 4
 PROFILE ?= baseline
 ifeq ($(PROFILE),baseline)
-CPU_ARGS ?= --predictor gshare-precompute --fast-btb-bits 8 --direction-bits 8 --history-bits 2 --history-capture-bits 5 --late-btb-bits 8 --ras-mode early-bram
+CPU_ARGS ?= --predictor gshare-precompute --fast-btb-bits 8 --direction-bits 8 --history-bits 2 --history-capture-bits 5 --late-btb-bits 8 --ras-mode early-bram --store-load-forwarding
 PERIOD_NS ?= 6.239
 ICACHE_WAYS ?= 4
 ICACHE_LINE_BITS ?= 6
-SEED ?= 13
+SEED ?= 7
 ICACHE_INDEX ?= 11
 else
 CPU_ARGS ?=
