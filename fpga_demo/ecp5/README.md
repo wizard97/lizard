@@ -41,7 +41,10 @@ The timer, SDRAM startup and refresh counters, and pin-level simulation
 use the selected clock. The legacy 33 MHz PLL divides the reference to
 5 MHz at its phase detector, below the
 [ECP5 specification](https://www.latticesemi.com/api/document/download?id=50461).
-Cache capacity in bytes is `16 << INDEX`. `CACHE=split` builds the banked
+Cache capacity in bytes is `16 << INDEX`. `ICACHE_WAYS=4` selects the shared
+four-way I-cache, and `ICACHE_LINE_BITS` selects the log₂ of its line size
+in bytes. At 32.5 MHz use `ICACHE_WAYS=1` for the earlier direct-mapped
+I-cache. `CACHE=split` builds the banked
 D-cache shared with Ti375, with independent core-side load and store
 ports. `CACHE=classic REQUEST_BYPASS=1` lets the older D-cache accept an
 incoming request directly when the request FIFO is empty. The
@@ -49,20 +52,22 @@ incoming request directly when the request FIFO is empty. The
 
 ## Board measurements
 
-The default full-board replay reached **18.35 FPS at 32.5 MHz**. The
+The default full-board replay reached **18.99 FPS at 32.5 MHz**. The
 core uses six integer and four memory issue entries, an eight-entry ROB,
 and 40 physical registers. The predictor uses a 64-entry raw-PC fast BTB,
 256 late gshare counters with two history bits, 32 history captures, a
 256-entry late indirect target table, and a four-entry RAS with 16
 synchronous recovery snapshots. The board enables early LSU wakeup and
 keeps the classic D-cache's empty request FIFO bypass. The 16 KiB I-cache
-uses the same banked validity RTL as the Ti375, and the D-cache is 16 KiB.
+uses the same four-way RTL as the Ti375 with 16-byte lines. The D-cache is
+16 KiB.
 
-Seed 11 closed every clock constraint with **34.21 MHz** routed CPU
-Fmax and **+1.539 ns** CPU setup slack, using **36,244 logic cells**,
-**93 BRAMs**, and **16 DSPs**. At the same PLL clock, the previous
-predictor and classic I-cache reached **18.23 FPS** and **33.33 MHz**
-Fmax. The 28-workload throughput geomean improved by **2.82%**.
+Seed 11 closed every clock constraint with **34.79 MHz** routed CPU
+Fmax and **+2.024 ns** CPU setup slack, using **33,464 logic cells
+(76.3%)**, **96 of 108 BRAMs**, and **16 DSPs**. At the same PLL clock,
+the same core with the direct-mapped I-cache reached **18.35 FPS** and
+**34.21 MHz** Fmax, using 36,244 logic cells and 93 BRAMs. The
+28-workload throughput geomean improved by **3.86%**.
 The RV64 Dhrystone replay reached **0.704 IPC** and **1.279 DMIPS/MHz**.
 The 31.5 MHz release measured **17.67 FPS**.
 
