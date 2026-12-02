@@ -19,15 +19,28 @@ def KillType(nbits):
   ]
 
 
+def branch_resolution_args(dlen, seq_nbits, spec_nbits, mask_nbits, split):
+  """Define the branch stage's resolution arguments for either data path."""
+  args = {'seq': Bits(seq_nbits), 'spec_idx': Bits(spec_nbits),
+          'branch_mask': Bits(mask_nbits), 'force': Bits(1)}
+  if split:
+    args.update(conditional=Bits(1), taken=Bits(1), taken_target=Bits(dlen),
+                fallthrough=Bits(dlen), jump_target=Bits(dlen))
+  else:
+    args['target'] = Bits(dlen)
+  return args
+
+
 class ControlFlowManagerInterface(Interface):
 
   def __init__(s, dlen, seq_idx_nbits, speculative_idx_nbits,
-               speculative_mask_nbits, store_id_nbits):
+               speculative_mask_nbits, store_id_nbits, split_branch_resolution=False):
     s.DataLen = dlen
     s.SeqIdxNbits = seq_idx_nbits
     s.SpecIdxNbits = speculative_idx_nbits
     s.SpecMaskNbits = speculative_mask_nbits
     s.StoreIdNbits = store_id_nbits
+    s.SplitBranchResolution = split_branch_resolution
     s.KillArgType = KillType(s.SpecMaskNbits)
 
     super(ControlFlowManagerInterface, s).__init__(
@@ -61,13 +74,9 @@ class ControlFlowManagerInterface(Interface):
             BranchStateSpec(speculative_mask_nbits),
             MethodSpec(
                 'redirect',
-                args={
-                    'seq': Bits(seq_idx_nbits),
-                    'spec_idx': Bits(speculative_idx_nbits),
-                    'branch_mask': Bits(speculative_mask_nbits),
-                    'target': Bits(dlen),
-                    'force': Bits(1),
-                },
+                args=branch_resolution_args(dlen, seq_idx_nbits,
+                                            speculative_idx_nbits, speculative_mask_nbits,
+                                            split_branch_resolution),
                 rets={},
                 call=True,
                 rdy=False,
@@ -193,6 +202,28 @@ class ControlFlowManager(Model):
     s.commit_redirect_target_ = Wire(xlen)
     s.connect(s.redirect_kind_branch, s.branch_redirect_)
     s.connect(s.redirect_kind_commit, s.commit_redirect_)
+    s.wrong_next_pc_ = Wire(1)
+    if s.interface.SplitBranchResolution:
+      s.taken_mismatch_ = Wire(1)
+      s.fallthrough_mismatch_ = Wire(1)
+
+      @s.combinational
+      def compare_branch_candidates():
+        # Compare both conditional targets in parallel with the direction.
+        s.taken_mismatch_.v = s.redirect_taken_target != s.pc_pred.read_data[0]
+        s.fallthrough_mismatch_.v = s.redirect_fallthrough != s.pc_pred.read_data[0]
+        if s.redirect_conditional:
+          s.wrong_next_pc_.v = s.taken_mismatch_ if s.redirect_taken else s.fallthrough_mismatch_
+          s.redirect_target_.v = s.redirect_taken_target if s.redirect_taken else s.redirect_fallthrough
+        else:
+          s.wrong_next_pc_.v = s.redirect_jump_target != s.pc_pred.read_data[0]
+          s.redirect_target_.v = s.redirect_jump_target
+    else:
+      s.connect(s.redirect_target_, s.redirect_target)
+
+      @s.combinational
+      def compare_next_pc():
+        s.wrong_next_pc_.v = s.redirect_target != s.pc_pred.read_data[0]
 
     # Note that these signals are guaranteed to be zero if register_call = 0
     s.register_success_ = Wire(1)
@@ -315,12 +346,10 @@ class ControlFlowManager(Model):
       # These are set after a redirect call
       s.kill_mask_.v = 0
       s.clear_mask_.v = 0
-      s.redirect_target_.v = s.redirect_target
       # Free the snapshot
       s.dflow_free_snapshot_call.v = s.redirect_call
       # Look up if the predicted PC saved during register is correct
-      s.branch_redirect_.v = s.redirect_call and (
-          s.redirect_target != s.pc_pred.read_data[0] or s.redirect_force)
+      s.branch_redirect_.v = s.redirect_call and (s.wrong_next_pc_ or s.redirect_force)
 
       if s.branch_redirect_:
         # Kill everything except preceeding branches

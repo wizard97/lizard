@@ -9,6 +9,7 @@ from lizard.core.rtl.memory_arbiter import MemoryControlSpec
 from lizard.core.rtl.csr_manager import CSRManager, CSRManagerInterface
 from lizard.core.rtl.frontend.fetch import Fetch, FetchInterface
 from lizard.core.rtl.frontend.branch_predictor import BranchPredictor
+from lizard.core.rtl.frontend.branch_predictor.pipelined import PipelinedBranchPredictor
 from lizard.core.rtl.frontend.decode import Decode, DecodeInterface
 from lizard.core.rtl.backend.rename import Rename, RenameInterface
 from lizard.core.rtl.backend.issue_selector import IssueSelector
@@ -128,7 +129,8 @@ class Proc(Model):
     # Control flow
     s.cflow_interface = ControlFlowManagerInterface(
         XLEN, config.inst_idx_nbits, config.spec_idx_nbits,
-        config.speculation_depth, config.store_idx_nbits)
+        config.speculation_depth, config.store_idx_nbits,
+        split_branch_resolution=config.split_branch_resolution)
     s.cflow = ControlFlowManager(s.cflow_interface, DEFAULT_RESET_VECTOR)
     s.connect_m(s.dflow.branch_state, s.cflow.branch_state)
     s.connect_m(s.cflow.dflow_get_store_id, s.dflow.get_store_id[0])
@@ -162,22 +164,39 @@ class Proc(Model):
     s.connect_m(s.db_send, s.csr.debug_send)
 
     # BTB
-    s.btb = BranchPredictor(
-        config.btb_index_bits,
-        config.direction_index_bits,
-        config.history_bits,
-        config.ras_depth,
-        config.ras_snapshot_bits,
-        config.history_capture_bits)
+    mode = config.predictor_mode
+    pipelined_predictor = mode is not PredictorMode.BASELINE
+    indirect_targets_only = mode is PredictorMode.GSHARE_PRECOMPUTE
+    if pipelined_predictor:
+      direction_bits = 0 if mode is PredictorMode.FAST else config.direction_index_bits
+      jump_target_index_bits = config.jump_target_index_bits if mode in (
+          PredictorMode.GSHARE_BTB, PredictorMode.GSHARE_DIRECT,
+          PredictorMode.GSHARE_PRECOMPUTE) else 0
+      s.btb = PipelinedBranchPredictor(
+          config.fast_btb_index_bits, direction_bits, config.history_bits, config.ras_depth,
+          config.ras_snapshot_bits, config.history_capture_bits, jump_target_index_bits,
+          config.fast_btb_raw_index, indirect_targets_only=indirect_targets_only,
+          ras_bram=config.ras_bram)
+    else:
+      s.btb = BranchPredictor(
+          config.btb_index_bits,
+          config.direction_index_bits,
+          config.history_bits,
+          config.ras_depth,
+          config.ras_snapshot_bits,
+          config.history_capture_bits)
 
     # Fetch
     s.fetch_interface = FetchInterface()
-    s.fetch = Fetch(s.fetch_interface, MemMsg, config.enable_btb)
+    s.fetch = Fetch(s.fetch_interface, MemMsg, config.enable_btb, mode)
     s.connect_m(s.mb_recv_0, s.fetch.mem_recv)
     s.connect_m(s.mb_send_0, s.fetch.mem_send)
     s.connect_m(s.cflow.check_redirect, s.fetch.check_redirect)
     s.connect_m(s.btb.predict_target, s.fetch.predict_target)
     s.connect_m(s.btb.observe_fetched_branch, s.fetch.observe_fetched_branch)
+    if pipelined_predictor:
+      s.connect_m(s.btb.request_prediction, s.fetch.request_prediction)
+      s.connect_m(s.btb.read_prediction, s.fetch.read_prediction)
     s.connect_m(s.btb.handle_redirect, s.cflow.redirect_kind, {
         'branch': 'branch_redirect',
         'commit': 'commit_redirect',
@@ -294,7 +313,9 @@ class Proc(Model):
     s.connect_m(s.alu.in_take, s.pipe_selector.alu_take)
 
     ## Branch
-    s.branch_interface = BranchInterface(types)
+    s.branch_interface = BranchInterface(
+        types, split_branch_resolution=config.split_branch_resolution,
+        report_indirect=indirect_targets_only)
     s.branch = Branch(s.branch_interface)
     s.connect_m(s.branch.kill_notify, s.kill_notifier.kill_notify)
     s.connect_m(s.cflow.redirect, s.branch.cflow_redirect)

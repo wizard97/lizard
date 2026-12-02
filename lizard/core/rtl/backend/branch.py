@@ -8,12 +8,16 @@ from lizard.bitutil import clog2
 from lizard.core.rtl.messages import DEFAULT_BACKEND_TYPES, BranchType, OpClass
 from lizard.util.rtl.pipeline_stage import gen_stage, StageInterface, DropControllerInterface
 from lizard.core.rtl.kill_unit import PipelineKillDropController
-from lizard.core.rtl.controlflow import KillType
+from lizard.core.rtl.controlflow import KillType, branch_resolution_args
 from lizard.config.general import *
 
 
-def BranchInterface(types=DEFAULT_BACKEND_TYPES):
-  return StageInterface(types.dispatch(), types.execute())
+def BranchInterface(types=DEFAULT_BACKEND_TYPES, split_branch_resolution=False,
+                    report_indirect=False):
+  interface = StageInterface(types.dispatch(), types.execute())
+  interface.SplitBranchResolution = split_branch_resolution
+  interface.ReportIndirect = report_indirect
+  return interface
 
 
 class BranchStage(Model):
@@ -29,18 +33,13 @@ class BranchStage(Model):
     s.require(
         MethodSpec(
             'cflow_redirect',
-            args={
-                'seq': Bits(seq_idx_nbits),
-                'spec_idx': Bits(spec_idx_len),
-                'branch_mask': Bits(speculative_mask_nbits),
-                'target': Bits(data_len),
-                'force': Bits(1),
-            },
+            args=branch_resolution_args(data_len, seq_idx_nbits, spec_idx_len,
+                                        speculative_mask_nbits, s.interface.SplitBranchResolution),
             rets={},
             call=True,
             rdy=False,
         ),
-        ReportResolvedBranchSpec(),
+        ReportResolvedBranchSpec(s.interface.ReportIndirect),
     )
 
     s.connect(s.process_accepted, 1)
@@ -82,7 +81,18 @@ class BranchStage(Model):
     s.connect(s.cflow_redirect_spec_idx, s.msg_.hdr_spec)
     s.connect(s.cflow_redirect_seq, s.msg_.hdr_seq)
     s.connect(s.cflow_redirect_branch_mask, s.msg_.hdr_branch_mask)
-    s.connect(s.cflow_redirect_target, s.branch_target_)
+    if s.interface.SplitBranchResolution:
+      s.connect(s.cflow_redirect_taken, s.cmp_.exec_res)
+      s.connect(s.cflow_redirect_taken_target, s.branch_target_pcimm_)
+      s.connect(s.cflow_redirect_fallthrough, s.branch_target_fallthrough_)
+
+      @s.combinational
+      def classify_resolution():
+        s.cflow_redirect_conditional.v = s.msg_.op_class == OpClass.OP_CLASS_BRANCH
+        s.cflow_redirect_jump_target.v = (s.branch_target_rs1imm_ if s.msg_.rs1_val
+                                         else s.branch_target_pcimm_)
+    else:
+      s.connect(s.cflow_redirect_target, s.branch_target_)
     s.connect(s.cflow_redirect_force, 0)
     s.connect(s.cflow_redirect_call, s.process_call)
 
@@ -131,6 +141,13 @@ class BranchStage(Model):
       s.report_resolved_branch_is_return.v = (
           s.msg_.op_class == OpClass.OP_CLASS_JUMP and s.msg_.jump_msg_is_return)
       s.report_resolved_branch_call.v = s.process_call
+
+    if s.interface.ReportIndirect:
+
+      @s.combinational
+      def report_indirect_jump():
+        s.report_resolved_branch_is_indirect.v = (
+            s.msg_.op_class == OpClass.OP_CLASS_JUMP and s.msg_.rs1_val)
 
   def line_trace(s):
     return s.process_in_.hdr_seq.hex()[2:]
