@@ -139,10 +139,13 @@ class Proc(Model):
     s.connect_m(s.cflow.dflow_rollback, s.dflow.rollback)
 
     # Memory flow
-    s.mflow_interface = MemoryFlowManagerInterface(XLEN, MEM_MAX_SIZE,
-                                                   STORE_QUEUE_SIZE)
+    s.mflow_interface = MemoryFlowManagerInterface(
+        XLEN, MEM_MAX_SIZE, STORE_QUEUE_SIZE, STORE_FORWARD_RAM_BITS)
     prioritize_store_addresses = (
         NATIVE_CORE and COMPACT_ISSUE and PRIORITIZE_STORE_ADDRESSES)
+    if STORE_FORWARD_RAM_BITS:
+      assert prioritize_store_addresses, (
+          "Store forwarding requires native compact issue and ordered stores")
     if prioritize_store_addresses:
       s.mflow = MemoryFlowManager(s.mflow_interface, MemMsg, STORE_CREDITS,
                                   seq_nbits=INST_IDX_NBITS)

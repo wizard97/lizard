@@ -10,9 +10,23 @@ from lizard.bitutil import clog2, clog2nz
 from lizard.bitutil.bit_struct_generator import *
 
 
+def store_pending_method(addr, size, nslots, forward=False):
+  results = {'pending': Bits(1)}
+  if forward:
+    results.update(forward_valid=Bits(1), forward_data=Bits(64))
+  return MethodSpec(
+      'store_pending',
+      args={'live_mask': Bits(nslots), 'addr': addr, 'size': size},
+      rets=results,
+      call=False,
+      rdy=False,
+  )
+
+
 class MemoryFlowManagerInterface(Interface):
 
-  def __init__(s, addr_len, max_size, nslots):
+  def __init__(s, addr_len, max_size, nslots, forward_ram_bits=0):
+    assert forward_ram_bits == 0 or 3 <= forward_ram_bits < addr_len
     s.nslots = nslots
     s.max_size = max_size
     s.StoreID = canonicalize_type(clog2nz(nslots))
@@ -20,21 +34,10 @@ class MemoryFlowManagerInterface(Interface):
     s.Size = canonicalize_type(clog2nz(max_size + 1))
     # size is in bytes
     s.Data = Bits(max_size * 8)
+    s.forward_ram_bits = forward_ram_bits
 
     super(MemoryFlowManagerInterface, s).__init__([
-        MethodSpec(
-            'store_pending',
-            args={
-                'live_mask': Bits(nslots),
-                'addr': s.Addr,
-                'size': s.Size,
-            },
-            rets={
-                'pending': Bits(1),
-            },
-            call=False,
-            rdy=False,
-        ),
+        store_pending_method(s.Addr, s.Size, nslots, bool(forward_ram_bits)),
         MethodSpec(
             'recv_load',
             args=None,
@@ -230,6 +233,9 @@ class MemoryFlowManager(Model):
                   i] and s.address_valid_table.dump_out[i]
 
     s.connect(s.store_pending_pending, s.or_.op_out)
+    if s.interface.forward_ram_bits:
+      assert seq_nbits and s.interface.max_size == 8
+      s.add_store_forwarding(seq_nbits)
 
     s.connect(s.address_valid_table.write_call[0], s.register_store_call)
     s.connect(s.address_valid_table.write_addr[0], s.register_store_id_)
@@ -282,3 +288,71 @@ class MemoryFlowManager(Model):
     s.connect(s.data_valid_table.set_call, 0)
     for port in s.data_valid_table.set_in_:
       s.connect(port, 0)
+
+  def add_store_forwarding(s, seq_nbits):
+    slots = s.interface.nslots
+    ram_bits = s.interface.forward_ram_bits
+    addr_bits = s.interface.Addr.nbits
+    s.forward_blockers = Wire(slots)
+    s.forward_candidates = Wire(slots)
+    s.forward_store_addr = [Wire(s.interface.Addr) for _ in range(slots)]
+    s.forward_store_size = [Wire(s.interface.Size) for _ in range(slots)]
+    s.forward_age = [Wire(seq_nbits) for _ in range(slots)]
+    s.forward_newer = [Wire(slots) for _ in range(slots)]
+    s.forward_winner = Wire(slots)
+    s.forward_word = Wire(64)
+    s.forward_offset = Wire(3)
+
+    for i in range(slots):
+      s.connect(s.forward_store_addr[i], s.store_address_table.dump_out[i].addr)
+      s.connect(s.forward_store_size[i], s.store_address_table.dump_out[i].size)
+
+      @s.combinational
+      def match_store(i=i):
+        addr = s.forward_store_addr[i]
+        size = s.forward_store_size[i]
+        live = s.store_pending_live_mask[i]
+        known = s.address_valid_table.dump_out[i]
+        aligned = (concat(Bits(1, 0), addr[0:3]) & (size - 1)) == 0
+        normal_ram = addr[ram_bits:addr_bits] == 0 and aligned
+        s.forward_blockers[i].v = live and (
+            not known or (s.older_store[i] and not normal_ram))
+        s.forward_candidates[i].v = s.overlapped_and_live[i]
+        s.forward_age[i].v = s.store_seq[i] - s.rob_head
+
+      @s.combinational
+      def newer_stores(i=i):
+        for j in range(slots):
+          s.forward_newer[i][j].v = s.forward_age[j] > s.forward_age[i]
+
+      @s.combinational
+      def select_store(i=i):
+        # Overlapping naturally aligned accesses are nested when the
+        # store is at least as wide as the load.
+        s.forward_winner[i].v = (
+            s.forward_candidates[i] and
+            (s.forward_candidates & s.forward_newer[i]) == 0 and
+            s.forward_store_size[i] >= s.store_pending_size and
+            s.data_valid_table.dump_out[i])
+
+    @s.combinational
+    def select_data():
+      word = Bits(64, 0)
+      offset = Bits(3, 0)
+      for i in range(slots):
+        if s.forward_winner[i]:
+          word = word | s.store_data_table.dump_out[i]
+          offset = offset | s.forward_store_addr[i][0:3]
+      s.forward_word.v = word
+      s.forward_offset.v = s.store_pending_addr[0:3] - offset
+
+    @s.combinational
+    def forward():
+      addr = s.store_pending_addr
+      size = s.store_pending_size
+      s.store_pending_forward_valid.v = (
+          s.forward_winner != 0 and s.forward_blockers == 0 and
+          addr[ram_bits:addr_bits] == 0 and
+          (concat(Bits(1, 0), addr[0:3]) & (size - 1)) == 0)
+      s.store_pending_forward_data.v = s.forward_word >> concat(
+          s.forward_offset, Bits(3, 0))

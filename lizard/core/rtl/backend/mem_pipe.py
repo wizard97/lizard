@@ -8,6 +8,7 @@ from lizard.util import line_block
 from lizard.util.line_block import Divider
 from lizard.core.rtl.controlflow import KillType
 from lizard.core.rtl.kill_unit import KillDropController, KillDropControllerInterface
+from lizard.core.rtl.memoryflow import store_pending_method
 from lizard.config.general import *
 
 
@@ -65,21 +66,9 @@ def MemRequestInterface():
   return StageInterface(DispatchMsg(), DispatchMsg())
 
 
-def mem_request_methods():
+def mem_request_methods(store_forwarding=False):
   return (
-      MethodSpec(
-          'store_pending',
-          args={
-              'live_mask': Bits(STORE_QUEUE_SIZE),
-              'addr': XLEN,
-              'size': MEM_SIZE_NBITS,
-          },
-          rets={
-              'pending': Bits(1),
-          },
-          call=False,
-          rdy=False,
-      ),
+      store_pending_method(XLEN, MEM_SIZE_NBITS, STORE_QUEUE_SIZE, store_forwarding),
       MethodSpec(
           'send_load',
           args={
@@ -115,10 +104,10 @@ def mem_request_methods():
 
 class MemRequestStage(Model):
 
-  def __init__(s, interface, precomputed=False):
+  def __init__(s, interface, precomputed=False, store_forwarding=False):
     UseInterface(s, interface)
 
-    s.require(*mem_request_methods())
+    s.require(*mem_request_methods(store_forwarding))
 
     # Address generation
     s.imm = Wire(DECODED_IMM_LEN)
@@ -163,11 +152,22 @@ class MemRequestStage(Model):
     s.connect(s.store_pending_addr, s.addr)
     s.connect(s.store_pending_size, s.len)
     s.connect(s.store_pending_live_mask, s.valid_store_mask_mask)
+    s.forward_candidate = Wire(1)
+    s.forward_ready = InPort(1) if store_forwarding else Wire(1)
+    s.forward_call = OutPort(1) if store_forwarding else Wire(1)
+    if store_forwarding:
+      s.connect(s.forward_candidate, s.store_pending_forward_valid)
+    else:
+      s.connect(s.forward_candidate, 0)
+      s.connect(s.forward_ready, 0)
 
     @s.combinational
     def compute_can_send():
       if s.process_in_.mem_msg_func == MemFunc.MEM_FUNC_LOAD:
-        s.can_send.v = not s.store_pending_pending and s.send_load_rdy
+        if s.forward_candidate:
+          s.can_send.v = s.forward_ready
+        else:
+          s.can_send.v = not s.store_pending_pending and s.send_load_rdy
       else:
         s.can_send.v = 1
 
@@ -179,8 +179,10 @@ class MemRequestStage(Model):
 
     @s.combinational
     def compute_sending():
+      s.forward_call.v = 0
       if s.process_in_.mem_msg_func == MemFunc.MEM_FUNC_LOAD:
-        s.sending_load.v = s.can_send and s.process_call
+        s.sending_load.v = s.can_send and s.process_call and not s.forward_candidate
+        s.forward_call.v = s.can_send and s.process_call and s.forward_candidate
         s.sending_store.v = 0
       else:
         s.sending_load.v = 0
@@ -451,7 +453,8 @@ class TaggedMem(Model):
   def __init__(s, interface, slots, address_pipe=False,
                prioritize_store_addresses=False):
     UseInterface(s, interface)
-    s.require(*mem_request_methods())
+    store_forwarding = bool(STORE_FORWARD_RAM_BITS)
+    s.require(*mem_request_methods(store_forwarding))
     s.require(
         MethodSpec('in_peek', args=None, rets={'msg': DispatchMsg()},
                    call=False, rdy=True),
@@ -471,7 +474,8 @@ class TaggedMem(Model):
     s.live_loads = OutPort(3)
     s.recv_tag = InPort(2)
     s.core_turnover = InPort(1)
-    s.request = MemRequestStage(MemRequestInterface(), address_pipe)
+    s.request = MemRequestStage(MemRequestInterface(), address_pipe,
+                                store_forwarding)
     s.format = MemResponseStage(MemResponseInterface())
     s.issue_msg = Wire(DispatchMsg())
     s.issue_rdy = Wire(1)
@@ -480,7 +484,22 @@ class TaggedMem(Model):
     if prioritize_store_addresses:
       s.address_seq = OutPort(INST_IDX_NBITS)
       s.connect(s.address_seq, s.issue_msg.hdr_seq)
-    s.connect(s.format.recv_load_data, s.recv_load_data)
+    s.forward_candidate = Wire(1)
+    s.forward_result = Wire(1)
+    if store_forwarding:
+      s.connect(s.forward_candidate, s.store_pending_forward_valid)
+      s.connect(s.forward_result, s.request.forward_call)
+
+      @s.combinational
+      def merge_forwarded_result():
+        # A live cache reply uses the original writeback slot first.
+        s.request.forward_ready.v = s.result_space and not s.load_result
+        s.format.recv_load_data.v = (s.store_pending_forward_data
+                                    if s.forward_result else s.recv_load_data)
+    else:
+      s.connect(s.forward_candidate, 0)
+      s.connect(s.forward_result, 0)
+      s.connect(s.format.recv_load_data, s.recv_load_data)
     s.connect(s.format.recv_load_rdy, 1)
     s.connect(s.format.process_call, 0)
     for method in ('send_load', 'store_pending', 'enter_store_address',
@@ -560,7 +579,7 @@ class TaggedMem(Model):
           (s.issue_msg.hdr_branch_mask & s.kill_mask) != 0)
       s.request.process_call.v = (
           s.issue_rdy and not s.incoming_killed and
-          ((s.incoming_load and s.tag_found) or
+          ((s.incoming_load and (s.tag_found or s.forward_candidate)) or
            (not s.incoming_load and s.result_space and not s.load_result)))
       s.issue_take.v = (s.issue_rdy and
                           (s.incoming_killed or (s.request.process_call and
@@ -593,7 +612,7 @@ class TaggedMem(Model):
             s.dead[i].n = (s.dead[i] or s.kill_all or
                            (s.load_mask[i] & s.kill_mask) != 0)
             s.load_mask[i].n = s.load_mask[i] & ~s.clear_mask
-        if s.load_result or s.enter_store_address_call:
+        if s.load_result or s.forward_result or s.enter_store_address_call:
           s.result.n = s.format.process_out
           s.result_mask.n = s.format_mask & ~s.clear_mask
           s.result_valid.n = 1

@@ -69,4 +69,7 @@ PRIORITIZE_STORE_ADDRESSES = False
 ALU_ISSUE_TIME_WAKEUP = False
 BUFFERED_LOAD_FORWARDING = False
 EARLY_LOAD_WAKEUP = False
+# Zero disables store-to-load forwarding. Otherwise, addresses below
+# 2**STORE_FORWARD_RAM_BITS must be normal cacheable RAM.
+STORE_FORWARD_RAM_BITS = 0
 WRITEBACK_POLICY = 'fixed'
