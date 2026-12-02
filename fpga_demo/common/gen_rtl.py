@@ -30,6 +30,16 @@ def stabilize_module_names(model, aliases, preserve_legacy_names,
         constructor_args['kwargs'].pop('types', None)
     if type(model).__name__ == 'MPipe':
         constructor_args.pop('config', None)
+    if (type(model).__name__ in ('LsuMemPipe', 'MemRequestStage') and
+            not constructor_args.get('store_forwarding')):
+        # The opt-out path elaborates the original request and result logic.
+        constructor_args.pop('store_forwarding', None)
+    if type(model).__name__ == 'MemoryFlowManager':
+        # Raw PyMTL names distinguish the implementations. Keep the FPGA
+        # base name, with distinct suffixes if two implementations coexist.
+        constructor_args.pop('forward_ram_bits', None)
+        constructor_args.pop('forwarding_mode', None)
+        constructor_args.pop('age_ordered_hazards', None)
     # Keep the fixed-priority module name used by the qualified i9 route.
     if (type(model).__name__ == 'PipelineArbiter' and
             not constructor_args.get('oldest_ready')):
@@ -79,6 +89,10 @@ parser.add_argument('--no-btb', dest='enable_btb', action='store_const', const=0
 parser.add_argument('--i9-128-layout', action='store_true', default=False,
                     help='use the module names from the 128-entry i9 timing runs')
 parser.add_argument('--prioritize-store-addresses', action='store_true')
+parser.add_argument('--store-forward-ram-bits', type=int, choices=[0] + list(range(3, 64)),
+                    help='forward loads below this address width in cacheable RAM')
+parser.add_argument('--store-forwarding', dest='store_forwarding_mode',
+                    choices=[mode.value for mode in general.StoreForwardingMode])
 writeback_policy = parser.add_mutually_exclusive_group()
 writeback_policy.add_argument('--oldest-ready-writeback', action='store_true')
 writeback_policy.add_argument('--fixed-priority-writeback',
@@ -114,6 +128,9 @@ parser.add_argument('--multiply-stages', type=int, choices=(1, 2, 4))
 overrides = vars(parser.parse_args())
 if 'predictor_mode' in overrides:
     overrides['predictor_mode'] = general.PredictorMode(overrides['predictor_mode'])
+if 'store_forwarding_mode' in overrides:
+    overrides['store_forwarding_mode'] = general.StoreForwardingMode(
+        overrides['store_forwarding_mode'])
 profile = PROFILES[overrides.pop('profile')]
 i9_128_layout = overrides.pop('i9_128_layout')
 config = attr.evolve(general.DefaultConfig(profile), **overrides)

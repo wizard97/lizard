@@ -139,12 +139,17 @@ class Proc(Model):
     s.connect_m(s.cflow.dflow_free_snapshot, s.dflow.free_snapshot)
     s.connect_m(s.cflow.dflow_rollback, s.dflow.rollback)
 
-    # Store addresses can reach memory flow out of program order with priority.
-    # Give the hazard check the ROB sequence of each access in that mode.
-    mem_seq_nbits = config.inst_idx_nbits if config.prioritize_store_addresses else 0
+    # Store priority and forwarding both need the age of each memory access.
+    track_store_age = config.prioritize_store_addresses or config.store_forward_ram_bits
+    mem_seq_nbits = config.inst_idx_nbits if track_store_age else 0
     s.mflow_interface = MemoryFlowManagerInterface(
-        XLEN, DEFAULT_MEM_MAX_SIZE, config.store_queue_size, mem_seq_nbits)
-    s.mflow = MemoryFlowManager(s.mflow_interface, MemMsg, config.store_credits)
+        XLEN, DEFAULT_MEM_MAX_SIZE, config.store_queue_size, mem_seq_nbits,
+        store_forwarding=bool(config.store_forward_ram_bits))
+    s.mflow = MemoryFlowManager(
+        s.mflow_interface, MemMsg, config.store_credits,
+        forward_ram_bits=config.store_forward_ram_bits,
+        forwarding_mode=config.store_forwarding_mode,
+        age_ordered_hazards=config.prioritize_store_addresses)
     if mem_seq_nbits:
       s.connect_m(s.mflow.get_head, s.cflow.get_head)
     s.connect_m(s.mflow.memory_control, s.memory_control)
@@ -347,7 +352,8 @@ class Proc(Model):
 
     ### Loads and AGU
     s.mem_interface = LsuMemPipeInterface(types)
-    s.mem = LsuMemPipe(s.mem_interface, config.load_slots, mem_seq_nbits, types)
+    s.mem = LsuMemPipe(s.mem_interface, config.load_slots, mem_seq_nbits, types,
+                       store_forwarding=bool(config.store_forward_ram_bits))
     s.connect_m(s.mem.memory_control, s.memory_control)
     s.connect_m(s.load_status, s.mem.load_status)
     s.connect_m(s.mem.in_peek, s.io_dispatch.peek)

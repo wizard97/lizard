@@ -237,6 +237,15 @@ everything has a parameter than can be adjusted. The main
 parameters of the core can be found in `lizard/config/general.py`. Changing these
 will affect everything, including the generated `proc.sv` file.
 
+Set `store_forward_ram_bits` in `ProcConfig` to match the low, cacheable RAM
+window. A width of 23 covers addresses below 8 MiB, and zero disables
+forwarding. Set `store_forwarding_mode` to `StoreForwardingMode.SINGLE` to
+forward from the youngest older overlapping store or `StoreForwardingMode.BYTE`
+to choose the youngest older writer for each byte. Both modes require data
+ready for every byte the aligned load requests. `FPGA_LARGE` uses byte lookback
+in the low 8 MiB. The RTL generator accepts
+`--store-forward-ram-bits` and `--store-forwarding {single,byte}`.
+
 More detailed parameters can be found in the actual arguments passed
 in the constructors to instantiate the modules that make up the processor.
 The top level module that connects everything together can be found in

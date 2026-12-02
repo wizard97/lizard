@@ -17,6 +17,6 @@ The i9 uses an ECP5-45K in CABGA381 at speed grade 6. The board PLL clocks the c
 
     source /path/to/efinity/2026.2/bin/setup.sh
     make -C fpga_demo ti375 OUT=/tmp/lizard-ti375 PYTHON2=/path/to/python2 \
-      PYMTL_SRC=/path/to/pymtl PYMTL_DEPS=/path/to/py27-deps SEED=23 THREADS=2
+      PYMTL_SRC=/path/to/pymtl PYMTL_DEPS=/path/to/py27-deps SEED=13 THREADS=2
 
-Efinity's setup exports a Python 3 environment. The generator runs stock Python 2 with that environment removed. Ti375 builds use the C529 C4 timing model and the original LPDDR4 PHY and a dedicated 165 MHz AXI PLL. Seed 23 with two routing threads reached 166.528 MHz with +0.056 ns setup and +0.012 ns hold slack at 165 MHz. Read the axi0_ACLK Fmax and timing slack in ti375/outflow/lizard_ti375_dram.timing.rpt, total usage in lizard_ti375_dram.place.rpt, and per-hierarchy usage in lizard_ti375_dram.hier_util.rpt.
+Efinity's setup exports a Python 3 environment. The generator runs stock Python 2 with that environment removed. Ti375 builds use the C529 C4 timing model and the original LPDDR4 PHY and a dedicated 165 MHz AXI PLL. Default seed 13 with two routing threads reached 167.588 MHz with +0.094 ns setup and +0.012 ns hold slack at 165 MHz. Read the axi0_ACLK Fmax and timing slack in ti375/outflow/lizard_ti375_dram.timing.rpt, total usage in lizard_ti375_dram.place.rpt, and per-hierarchy usage in lizard_ti375_dram.hier_util.rpt.
