@@ -88,6 +88,8 @@ def main():
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--icache-index", type=int, default=10)
+    parser.add_argument("--icache-ways", type=int, choices=(1, 4), default=1)
+    parser.add_argument("--icache-line-bits", type=int, choices=(4, 5, 6), default=4)
     parser.add_argument("--dcache-index", type=int, default=11)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -97,6 +99,8 @@ def main():
         parser.error("--threads must be positive")
     if not 1 <= args.icache_index <= 18 or not 9 <= args.dcache_index <= 18:
         parser.error("cache indices must leave a nonempty tag and at least two D-cache banks")
+    if args.icache_ways == 4 and args.icache_index + 4 <= args.icache_line_bits + 2:
+        parser.error("the associative I-cache needs at least two sets")
 
     efinity_home = os.environ.get("EFINITY_HOME")
     if not efinity_home:
@@ -139,6 +143,9 @@ def main():
             Path(name).write_text("`define LIZARD_EFX_BANKS\n" + (source_dir / name).read_text())
         elif name == "lizard_cached.sv":
             Path(name).write_text("`define LIZARD_NATIVE\n" + (source_dir / name).read_text())
+        elif name == "lizard_icache.sv" and args.icache_ways == 4:
+            cache = source_dir.parent / "common/lizard_icache_associative.sv"
+            Path(name).write_text(f"`define LIZARD_ICACHE_LINE_BITS {args.icache_line_bits}\n" + cache.read_text())
         elif name == f"{TOP}.sv":
             config = (
                 f"`define LIZARD_TI375_ICACHE_INDEX {args.icache_index}\n"
