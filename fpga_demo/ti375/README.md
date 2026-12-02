@@ -13,10 +13,11 @@ indirect target table. Fetch precomputes direct branch targets. The
 four-entry RAS predicts in the first cycle and stores its recovery
 snapshots in block RAM. The core uses oldest-ready writeback, buffered
 load forwarding, and store-address priority.
-The wrapper uses a 16 KiB I-cache and a 32 KiB banked write-back D-cache
-with 16-byte lines. The 16 KiB I-cache reads validity in parallel banks
-and selects the bank with the registered lookup address. The tag, data,
-and validity checks still complete in the original lookup cycle.
+The wrapper uses a 32 KiB four-way I-cache with 64-byte lines and a
+32 KiB banked write-back D-cache with 16-byte lines. The I-cache reads
+all four ways in parallel and returns an instruction on a hit one cycle
+after accepting the request. Each refill transfers one 64-bit word at
+a time. The four-way I-cache RTL is shared with the i9 build.
 
 ## Build and simulate
 
@@ -40,6 +41,10 @@ The smoke simulation runs the generated core, both caches, and a
 backing-memory model through a store, dependent load, and fence.
 The directed cache test also checks forwarding, same-bank overlap,
 alignment faults, and reply backpressure.
+The associative I-cache test covers conflict misses, replacement,
+consecutive hits, and invalidation including epoch wrap.
+Use `ICACHE_INDEX=10 ICACHE_WAYS=1` in a separate build directory for
+the previous 16 KiB direct-mapped cache.
 
 ## Experimental 32 KiB Doom configuration
 
@@ -81,20 +86,20 @@ memory models. With DDR4 modeled at 113 MHz, Doom projects **68.49 FPS**.
 
 ## Default measurements
 
-At seed 7 the routed core reached **160.26 MHz** with **+0.254 ns setup**
-and **+0.032 ns hold** slack at 154 MHz. It used **80,986 XLRs (22.32%)**,
-**60 BRAMs (2.23%)**, and **16 DSPs (1.19%)**. With the previous core and
-the same caches, the matched seed reached **152.07 MHz**, using 98,572
-XLRs and 50 BRAMs.
+Seed 13 reached **161.39 MHz** routed Fmax with **+0.043 ns setup** and
+**+0.026 ns hold** slack at a 6.239 ns clock constraint. The design uses
+**79,964 XLRs (22.04%)**, **78 BRAMs (2.90%)**, and **16 DSPs (1.19%)**.
+The previous 16 KiB direct-mapped build reached **160.26 MHz** at seed 7
+and used 80,986 XLRs and 60 BRAMs.
 
-The RTL caches shared a nominal DDR4 timing model with serialized 8-byte
-refill transactions. At 154 MHz, the three scored Doom frames took
-**5,661,924 cycles**, for **0.637 IPC** and **81.60 projected FPS**. The
-500-iteration RV64 Dhrystone replay took **181,916 cycles**, for
-**0.860 IPC**. Against the previous core modeled at 152 MHz, the
-28-workload geometric-mean speedup was **1.38%**. Doom gained **1.05%**,
-and Dhrystone took **2.60%** more wall time. The Ti375 timing harness
-exposes the memory interfaces and omits the game peripherals.
+The replay uses nominal DDR4 timing with serialized 8-byte transfers.
+Geometric-mean throughput across 28 benchmarks improved by **12.69%**
+with the four-way build modeled at 160 MHz and the prior build at
+154 MHz. The three scored Doom frames took **5,632,259 cycles** for
+**0.640 IPC** and **85.22 projected FPS**. The 500-iteration RV64
+Dhrystone replay took **182,277 cycles** for **0.859 IPC**.
+The Ti375 timing harness exposes the memory interfaces and omits the
+game peripherals.
 
 Before registered memory issue credit, the optional 48-register
 configuration with a 512-entry direction table, 128 history captures,
