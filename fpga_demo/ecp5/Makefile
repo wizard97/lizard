@@ -14,7 +14,7 @@ VERILATOR ?= verilator
 RISCV_GCC ?= riscv64-unknown-elf-gcc
 RISCV_OBJCOPY ?= riscv64-unknown-elf-objcopy
 SEED ?= 11
-CLOCK ?= 31.5
+CLOCK ?= 32.5
 CLOCK_KHZ_30 := 30000
 CLOCK_KHZ_31.5 := 31500
 CLOCK_KHZ_32.5 := 32500
@@ -25,10 +25,14 @@ CLOCK_KHZ_35 := 35000
 SYS_KHZ := $(CLOCK_KHZ_$(CLOCK))
 SYS_MHZ := $(firstword $(subst ., ,$(CLOCK)))
 ICACHE_INDEX ?= 10
-ICACHE_RTL ?= lizard_icache.sv
 DCACHE_INDEX ?= 10
 CACHE ?= classic
-ifeq ($(CLOCK),31.5)
+ifeq ($(CLOCK),32.5)
+JOBS ?= 2
+REQUEST_BYPASS ?= 1
+ICACHE_RTL ?= ../ti375/lizard_icache.sv
+CPU_ARGS ?= --profile 35 --mem-issue 4 --prioritize-store-addresses --alu-issue-time-wakeup --buffered-load-forwarding --writeback oldest --early-load-wakeup --predictor gshare-precompute --fast-btb-bits 6 --fast-btb-raw-index --direction-bits 8 --history-bits 2 --history-capture-bits 5 --late-btb-bits 8 --ras-mode early-bram
+else ifeq ($(CLOCK),31.5)
 JOBS ?= 2
 REQUEST_BYPASS ?= 1
 CPU_ARGS ?= --profile 35 --mem-issue 4 --prioritize-store-addresses --alu-issue-time-wakeup --buffered-load-forwarding --writeback oldest
@@ -37,6 +41,7 @@ JOBS ?= 4
 REQUEST_BYPASS ?= 0
 CPU_ARGS ?= --profile $(if $(filter 30 33,$(CLOCK)),33,35)
 endif
+ICACHE_RTL ?= lizard_icache.sv
 TOP := lizard_i9_playable
 ifeq ($(SYS_KHZ),)
 $(error CLOCK must select 30, 31.5, 32.5, 33, 33.75, 34.375, or 35 MHz)

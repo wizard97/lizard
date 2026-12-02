@@ -49,21 +49,25 @@ incoming request directly when the request FIFO is empty. The
 
 ## Board measurements
 
-The default set of build options reached **17.67 FPS at 31.5 MHz** in the
-full-board replay. The core uses six integer and four memory issue entries,
-an eight-entry ROB, 40 physical registers, and a 128-entry BTB. It uses
-registered memory issue credit and the classic D-cache's empty request
-FIFO bypass. With balanced branch operand comparison, it routed at
-**33.59 MHz** with **+1.974 ns** CPU setup slack, using 36,729 logic cells,
-91 BRAMs, and 16 DSPs. All clock constraints passed. The archived route
-with the previous comparator reached **33.53 MHz** and the same
-**17.67 FPS**. Adding `--early-load-wakeup` keeps the same replay
-cycles and reached 32.44 MHz on seed 11.
+The default full-board replay reached **18.35 FPS at 32.5 MHz**. The
+core uses six integer and four memory issue entries, an eight-entry ROB,
+and 40 physical registers. The predictor uses a 64-entry raw-PC fast BTB,
+256 late gshare counters with two history bits, 32 history captures, a
+256-entry late indirect target table, and a four-entry RAS with 16
+synchronous recovery snapshots. The board enables early LSU wakeup and
+keeps the classic D-cache's empty request FIFO bypass. The 16 KiB I-cache
+uses the same banked validity RTL as the Ti375, and the D-cache is 16 KiB.
+
+Seed 11 closed every clock constraint with **34.21 MHz** routed CPU
+Fmax and **+1.539 ns** CPU setup slack, using **36,244 logic cells**,
+**93 BRAMs**, and **16 DSPs**. At the same PLL clock, the previous
+predictor and classic I-cache reached **18.23 FPS** and **33.33 MHz**
+Fmax. The 28-workload throughput geomean improved by **2.82%**.
+The RV64 Dhrystone replay reached **0.704 IPC** and **1.279 DMIPS/MHz**.
+The 31.5 MHz release measured **17.67 FPS**.
 
 ```bash
-make -C fpga_demo/ecp5 bitstream sim flash BUILD=build-fast CLOCK=31.5 JOBS=2 SEED=11 \
-    CACHE=classic REQUEST_BYPASS=1 ICACHE_INDEX=10 DCACHE_INDEX=10 \
-    CPU_ARGS='--profile 35 --mem-issue 4 --prioritize-store-addresses --alu-issue-time-wakeup --buffered-load-forwarding --writeback oldest' \
+make -C fpga_demo/ecp5 bitstream sim flash BUILD=build-fast CLOCK=32.5 JOBS=2 SEED=11 \
     DOOM_SRC="$DOOM_SRC" WAD="$WAD"
 ```
 
