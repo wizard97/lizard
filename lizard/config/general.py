@@ -45,6 +45,19 @@ DEFAULT_HISTORY_BITS = 0
 DEFAULT_HISTORY_CAPTURE_BITS = 0
 DEFAULT_RAS_DEPTH = 0
 DEFAULT_RAS_SNAPSHOT_BITS = 0
+DEFAULT_FAST_BTB_INDEX_BITS = 7
+DEFAULT_JUMP_TARGET_INDEX_BITS = 10
+
+
+class PredictorMode(_Enum):
+  """Select the fast predictor and its optional late correction."""
+
+  BASELINE = 'baseline'
+  FAST = 'fast'
+  GSHARE = 'gshare'
+  GSHARE_BTB = 'gshare-btb'
+  GSHARE_DIRECT = 'gshare-direct'
+  GSHARE_PRECOMPUTE = 'gshare-precompute'
 
 
 @_attr.s(frozen=True)
@@ -80,6 +93,24 @@ class ProcConfig(object):
 
   # Allow fetch to redirect to a valid predicted target.
   enable_btb = _attr.ib(default=DEFAULT_ENABLE_BTB)
+
+  # Select the staged predictor and its redirect policy.
+  predictor_mode = _attr.ib(default=PredictorMode.BASELINE)
+
+  # Log2 of the number of entries in the fast bimodal BTB.
+  fast_btb_index_bits = _attr.ib(default=DEFAULT_FAST_BTB_INDEX_BITS)
+
+  # Use raw word-PC bits for the fast BTB index.
+  fast_btb_raw_index = _attr.ib(default=False)
+
+  # Log2 of the number of entries in the synchronous jump target table.
+  jump_target_index_bits = _attr.ib(default=DEFAULT_JUMP_TARGET_INDEX_BITS)
+
+  # Read RAS recovery snapshots from synchronous memory.
+  ras_bram = _attr.ib(default=False)
+
+  # Compare the taken and fall-through PCs before selecting a branch outcome.
+  split_branch_resolution = _attr.ib(default=False)
 
   # Log2 of the number of entries in the tagged BTB.
   btb_index_bits = _attr.ib(default=DEFAULT_BTB_INDEX_BITS)

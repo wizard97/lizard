@@ -92,6 +92,13 @@ load_forwarding.add_argument('--buffered-load-forwarding', action='store_true')
 load_forwarding.add_argument('--no-buffered-load-forwarding',
                              dest='buffered_load_forwarding',
                              action='store_false')
+parser.add_argument('--predictor', dest='predictor_mode',
+                    choices=[mode.value for mode in general.PredictorMode])
+parser.add_argument('--fast-btb-bits', dest='fast_btb_index_bits', type=int, choices=range(1, 11))
+parser.add_argument('--fast-btb-raw-index', action='store_true')
+parser.add_argument('--jump-target-bits', dest='jump_target_index_bits', type=int, choices=range(0, 11))
+parser.add_argument('--ras-bram', action='store_true')
+parser.add_argument('--split-branch-resolution', action='store_true')
 parser.add_argument('--btb-bits', dest='btb_index_bits', type=int)
 parser.add_argument('--direction-bits', dest='direction_index_bits', type=int)
 parser.add_argument('--history-bits', type=int)
@@ -105,6 +112,8 @@ parser.add_argument('--spec', dest='speculation_depth', type=int)
 parser.add_argument('--multiply-stages', type=int, choices=(1, 2, 4))
 
 overrides = vars(parser.parse_args())
+if 'predictor_mode' in overrides:
+    overrides['predictor_mode'] = general.PredictorMode(overrides['predictor_mode'])
 profile = PROFILES[overrides.pop('profile')]
 i9_128_layout = overrides.pop('i9_128_layout')
 config = attr.evolve(general.DefaultConfig(profile), **overrides)
@@ -118,6 +127,9 @@ if not (1 <= config.btb_index_bits <= 12 and 0 <= config.direction_index_bits <=
         0 <= config.history_capture_bits <= config.direction_index_bits and
         int(bool(config.ras_depth)) <= config.ras_snapshot_bits <= 10):
     parser.error('Invalid branch predictor widths.')
+if config.predictor_mode not in (general.PredictorMode.BASELINE, general.PredictorMode.FAST) and (
+        config.direction_index_bits > 10):
+    parser.error('The pipelined direction predictor supports at most 10 index bits.')
 if not (1 <= config.store_credits <= config.store_queue_size and
         config.store_queue_size >= 2 and
         not config.store_queue_size & (config.store_queue_size - 1) and

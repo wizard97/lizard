@@ -18,13 +18,14 @@ def PredictTargetSpec():
       rets={'target': XLEN, 'valid': 1}, call=False, rdy=False)
 
 
-def ReportResolvedBranchSpec():
+def ReportResolvedBranchSpec(indirect=False):
   """Report the actual successor, direction, branch kind, and link hints."""
-  return MethodSpec(
-      'report_resolved_branch',
-      args={'pc': XLEN, 'target': XLEN, 'taken': 1, 'kind': BranchKind.bits,
-            'is_call': 1, 'is_return': 1},
-      rets=None, call=True, rdy=False)
+  args = {'pc': XLEN, 'target': XLEN, 'taken': 1, 'kind': BranchKind.bits,
+          'is_call': 1, 'is_return': 1}
+  if indirect:
+    args['is_indirect'] = 1
+  return MethodSpec('report_resolved_branch', args=args, rets=None,
+                    call=True, rdy=False)
 
 
 def HandleRedirectSpec():
@@ -43,16 +44,35 @@ def InvalidateAllSpec():
   return MethodSpec('invalidate_all', args=None, rets=None, call=True, rdy=False)
 
 
-def BranchPredictorInterface():
+def RequestPredictionSpec(indirect=False):
+  """Launch the lookup for an accepted instruction."""
+  args = {'pc': XLEN, 'conditional': 1}
+  if indirect:
+    args['is_indirect'] = 1
+  return MethodSpec('request_prediction', args=args, rets=None,
+                    call=True, rdy=False)
+
+
+def ReadPredictionSpec():
+  """Return the prediction for the previously accepted fetch response."""
+  return MethodSpec(
+      'read_prediction', args=None,
+      rets={'direction_valid': 1, 'taken': 1, 'target_valid': 1,
+            'target': XLEN, 'ras_used': 1}, call=False, rdy=False)
+
+
+def BranchPredictorInterface(pipelined=False, indirect=False):
   """Expose fetch prediction, observation, resolution, and maintenance."""
+  fetched = {'control_flow': 1, 'is_call': 1, 'is_return': 1}
+  if pipelined:
+    fetched['pc'] = XLEN
+  else:
+    fetched['conditional'] = 1
   return Interface([
       PredictTargetSpec(),
-      MethodSpec(
-          'observe_fetched_branch',
-          args={'control_flow': 1, 'conditional': 1, 'is_call': 1,
-                'is_return': 1},
-          rets=None, call=True, rdy=False),
-      ReportResolvedBranchSpec(),
+      MethodSpec('observe_fetched_branch', args=fetched, rets=None,
+                 call=True, rdy=False),
+      ReportResolvedBranchSpec(indirect),
       HandleRedirectSpec(),
       InvalidateAllSpec(),
-  ])
+  ] + ([RequestPredictionSpec(indirect), ReadPredictionSpec()] if pipelined else []))

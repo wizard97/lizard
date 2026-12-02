@@ -9,6 +9,7 @@ from lizard.util.rtl.async_ram import AsynchronousRAM, AsynchronousRAMInterface
 from lizard.util.rtl.interface import Interface, UseInterface
 from lizard.util.rtl.method import MethodSpec
 from lizard.util.rtl.register import Register, RegisterInterface
+from lizard.util.rtl.sync_ram import SynchronousRAM, SynchronousRAMInterface
 
 
 class ReturnStackUpdate(Model):
@@ -57,10 +58,12 @@ class ReturnAddressStack(Model):
   folded PC and checked with a PC tag. On a misprediction, restore the
   matching snapshot when present. Commit redirects and snapshot misses
   use the resolved stack, including any jump resolved on the same cycle.
-  Redirects invalidate the snapshot table.
+  Redirects invalidate the snapshot table. With synchronous snapshots,
+  the RAM reply feeds the first prediction after a branch redirect and
+  then updates the speculative stack registers.
   """
 
-  def __init__(s, depth, address_bits, snapshot_bits):
+  def __init__(s, depth, address_bits, snapshot_bits, synchronous_snapshots=False):
     word_bits = address_bits - 2
     stack_bits = depth * word_bits
     count_bits = clog2nz(depth + 1)
@@ -98,8 +101,6 @@ class ReturnAddressStack(Model):
     s.count = Register(RegisterInterface(count_bits, enable=True), reset_value=0)
     s.resolved_stack = Register(RegisterInterface(stack_bits), reset_value=0)
     s.resolved_count = Register(RegisterInterface(count_bits), reset_value=0)
-    s.connect(s.spec.compute_next_state_stack, s.stack.read_data)
-    s.connect(s.spec.compute_next_state_count, s.count.read_data)
     s.connect(s.resolved.compute_next_state_stack, s.resolved_stack.read_data)
     s.connect(s.resolved.compute_next_state_count, s.resolved_count.read_data)
     s.advance_stack = Wire(1)
@@ -114,12 +115,45 @@ class ReturnAddressStack(Model):
     s.capture_mask = Wire(snapshots)
     s.clear_snapshots = Wire(1)
     s.record_snapshot = Wire(1)
-    s.snapshot = AsynchronousRAM(
-        AsynchronousRAMInterface(entry_bits, snapshots, 1, 1))
     s.snapshot_valid = Register(
         RegisterInterface(snapshots, enable=True), reset_value=0)
-    s.connect(s.snapshot.read_addr[0], s.restore)
-    s.connect(s.saved, s.snapshot.read_data[0])
+    s.restore_due = Wire(1)
+    if synchronous_snapshots:
+      s.snapshot = SynchronousRAM(
+          SynchronousRAMInterface(entry_bits, snapshots, 1, 1, write_forwarding=True))
+      s.connect(s.snapshot.set_read_address_addr[0], s.restore)
+      s.connect(s.saved, s.snapshot.read_result_data[0])
+      s.restore_pending = Register(RegisterInterface(1), reset_value=0)
+      s.restore_valid = Register(RegisterInterface(1))
+      s.restore_pc = Register(RegisterInterface(word_bits))
+      s.connect(s.restore_due, s.restore_pending.read_data)
+      s.connect(s.restore_pc.write_data, s.observe_resolved_branch_pc[2:address_bits])
+      s.connect(s.recovery_hit, 0)
+
+      @s.combinational
+      def restore_synchronous_snapshot():
+        s.restore_pending.write_data.v = (
+            s.handle_redirect_branch_redirect and not s.handle_redirect_commit_redirect and
+            not s.invalidate_all_call)
+        s.restore_valid.write_data.v = s.snapshot_valid.read_data[s.restore]
+        matching = (s.restore_due and s.restore_valid.read_data and
+                    s.saved[shadow_bits:entry_bits] == s.restore_pc.read_data)
+        # The RAM result can be used on the first fetch after redirect.
+        s.spec.compute_next_state_stack.v = s.saved[0:stack_bits] if matching else s.stack.read_data
+        s.spec.compute_next_state_count.v = s.saved[stack_bits:shadow_bits] if matching else s.count.read_data
+    else:
+      s.snapshot = AsynchronousRAM(
+          AsynchronousRAMInterface(entry_bits, snapshots, 1, 1))
+      s.connect(s.snapshot.read_addr[0], s.restore)
+      s.connect(s.saved, s.snapshot.read_data[0])
+      s.connect(s.spec.compute_next_state_stack, s.stack.read_data)
+      s.connect(s.spec.compute_next_state_count, s.count.read_data)
+      s.connect(s.restore_due, 0)
+
+      @s.combinational
+      def restore_asynchronous_snapshot():
+        s.recovery_hit.v = s.snapshot_valid.read_data[s.restore] and (
+            s.saved[shadow_bits:entry_bits] == s.observe_resolved_branch_pc[2:address_bits])
     s.connect(s.snapshot.write_addr[0], s.capture)
     s.connect(s.snapshot.write_call[0], s.record_snapshot)
 
@@ -129,16 +163,14 @@ class ReturnAddressStack(Model):
           snapshot_hi:snapshot_end]
       s.restore.v = s.observe_resolved_branch_pc[2:snapshot_hi] ^ s.observe_resolved_branch_pc[
           snapshot_hi:snapshot_end]
-      s.recovery_hit.v = s.snapshot_valid.read_data[s.restore] and (
-          s.saved[shadow_bits:entry_bits] == s.observe_resolved_branch_pc[2:address_bits])
       s.resolved.compute_next_state_push.v = (
           s.observe_resolved_branch_call and s.observe_resolved_branch_is_call)
       s.resolved.compute_next_state_pop.v = (
           s.observe_resolved_branch_call and s.observe_resolved_branch_is_return)
       s.predict_return_valid.v = (s.predict_return_is_return and
                                   s.predict_return_jalr_imm_is_zero and
-                                  s.count.read_data != 0)
-      s.top.v = s.stack.read_data[0:word_bits]
+                                  s.spec.compute_next_state_count != 0)
+      s.top.v = s.spec.compute_next_state_stack[0:word_bits]
       s.predict_return_target.v = zext(s.top, XLEN) << 2
 
     @s.combinational
@@ -148,9 +180,12 @@ class ReturnAddressStack(Model):
       branch_redirect = s.handle_redirect_branch_redirect
       commit_redirect = s.handle_redirect_commit_redirect
       s.advance_stack.v = (s.invalidate_all_call or branch_redirect or
-                           commit_redirect or s.observe_fetched_branch_call)
+                           commit_redirect or s.observe_fetched_branch_call or s.restore_due)
       s.stack.write_data.v = s.spec.compute_next_state_next_stack
       s.count.write_data.v = s.spec.compute_next_state_next_count
+      if s.restore_due and not s.observe_fetched_branch_call:
+        s.stack.write_data.v = s.spec.compute_next_state_stack
+        s.count.write_data.v = s.spec.compute_next_state_count
       if s.invalidate_all_call:
         s.stack.write_data.v = 0
         s.count.write_data.v = 0
