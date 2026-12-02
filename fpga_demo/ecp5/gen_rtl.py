@@ -50,6 +50,7 @@ parser.add_argument('--alu-issue-time-wakeup', action='store_true')
 parser.add_argument('--split-ports', action='store_true')
 parser.add_argument('--buffered-load-forwarding', action='store_true')
 parser.add_argument('--early-load-wakeup', action='store_true')
+parser.add_argument('--store-load-forwarding', action='store_true')
 parser.add_argument('--writeback', choices=('fixed', 'oldest', 'round-robin'),
                     default='fixed')
 parser.add_argument('--compact-issue', action='store_true')
@@ -103,6 +104,8 @@ if args.predictor not in ('baseline', 'fast') and not (
     parser.error('Pipelined direction prediction requires history and capture bits.')
 if args.prioritize_store_addresses and not (args.native and args.compact_issue):
     parser.error('Store address prioritization requires the native compact queue.')
+if args.store_load_forwarding and not args.prioritize_store_addresses:
+    parser.error('Store queue forwarding requires age-ordered store tracking.')
 if args.early_load_wakeup and not (args.native and args.compact_issue and
                                  args.alu_issue_time_wakeup and args.buffered_load_forwarding):
     parser.error('Early load wakeup requires native compact issue, ALU wakeup, and buffered load forwarding.')
@@ -139,6 +142,7 @@ if args.native:
     general.ALU_ISSUE_TIME_WAKEUP = args.alu_issue_time_wakeup
     general.BUFFERED_LOAD_FORWARDING = args.buffered_load_forwarding
     general.EARLY_LOAD_WAKEUP = args.early_load_wakeup
+    general.STORE_FORWARD_RAM_BITS = 23 if args.store_load_forwarding else 0
     general.PREDICTOR_MODE = args.predictor
     general.SPLIT_BRANCH_RESOLUTION = args.split_branch_resolution or args.predictor != 'baseline'
     general.FAST_BTB_INDEX_BITS = args.fast_btb_bits
