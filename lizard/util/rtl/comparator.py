@@ -37,7 +37,7 @@ class ComparatorInterface(Interface):
 
 class Comparator(Model):
 
-  def __init__(s, alu_interface):
+  def __init__(s, alu_interface, chunk_bits=0):
     UseInterface(s, alu_interface)
     xlen = s.interface.Xlen
 
@@ -67,10 +67,49 @@ class Comparator(Model):
     s.s1_lower_ = Wire(XLEN_M1)
     s.s1_up_ = Wire(1)
 
-    @s.combinational
-    def set_flags():
-      s.eq_.v = s.s0_ == s.s1_
-      s.lt_.v = s.s0_ < s.s1_
+    if chunk_bits:
+      chunks = (xlen + chunk_bits - 1) // chunk_bits
+      leaf_count = 1
+      while leaf_count < chunks:
+        leaf_count *= 2
+      leaves = leaf_count - 1
+      s.equal = [Wire(1) for _ in range(2 * leaf_count - 1)]
+      s.less = [Wire(1) for _ in range(2 * leaf_count - 1)]
+      for chunk in range(chunks):
+        start = chunk * chunk_bits
+        end = min(start + chunk_bits, xlen)
+        node = leaves + chunk
+
+        @s.combinational
+        def compare_chunk(start=start, end=end, node=node):
+          s.equal[node].v = s.exec_src0[start:end] == s.exec_src1[start:end]
+          s.less[node].v = s.s0_[start:end] < s.s1_[start:end]
+
+      # Missing high groups are neutral in the comparison reduction.
+      for chunk in range(chunks, leaf_count):
+        s.connect(s.equal[leaves + chunk], 1)
+        s.connect(s.less[leaves + chunk], 0)
+
+      # Combine adjacent (equal, less) summaries. The high group decides
+      # unless it is equal. The same rule applies at every level.
+      for node in range(leaves):
+        low = 2 * node + 1
+        high = low + 1
+
+        @s.combinational
+        def merge_chunks(node=node, low=low, high=high):
+          s.equal[node].v = s.equal[high] and s.equal[low]
+          s.less[node].v = s.less[high] or (s.equal[high] and s.less[low])
+
+      @s.combinational
+      def set_flags():
+        s.eq_.v = s.equal[0]
+        s.lt_.v = s.less[0]
+    else:
+      @s.combinational
+      def set_flags():
+        s.eq_.v = s.s0_ == s.s1_
+        s.lt_.v = s.s0_ < s.s1_
 
     @s.combinational
     def set_signed():
@@ -95,4 +134,4 @@ class Comparator(Model):
       elif s.func_ == CMPFunc.CMP_LT:
         s.res_.v = s.lt_
       elif s.func_ == CMPFunc.CMP_GE:
-        s.res_.v = not s.lt_ or s.eq_
+        s.res_.v = not s.lt_
