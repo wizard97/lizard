@@ -53,10 +53,12 @@ The default set of build options reached **17.67 FPS at 31.5 MHz** in the
 full-board replay. The core uses six integer and four memory issue entries,
 an eight-entry ROB, 40 physical registers, and a 128-entry BTB. It uses
 registered memory issue credit and the classic D-cache's empty request
-FIFO bypass. It routed at **33.53 MHz** with **+1.919 ns** CPU setup slack,
-using 36,140 logic cells, 91 BRAMs, and 16 DSPs. All clock constraints
-passed. The previous three-entry design with same-cycle enqueue credit
-routed at **33.37 MHz** and reached the same **17.67 FPS**.
+FIFO bypass. With balanced branch operand comparison, it routed at
+**33.59 MHz** with **+1.974 ns** CPU setup slack, using 36,729 logic cells,
+91 BRAMs, and 16 DSPs. All clock constraints passed. The archived route
+with the previous comparator reached **33.53 MHz** and the same
+**17.67 FPS**. Adding `--early-load-wakeup` keeps the same replay
+cycles and reached 32.44 MHz on seed 11.
 
 ```bash
 make -C fpga_demo/ecp5 bitstream sim flash BUILD=build-fast CLOCK=31.5 JOBS=2 SEED=11 \

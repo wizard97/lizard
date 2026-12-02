@@ -49,6 +49,7 @@ parser.add_argument('--i9-128-layout', action='store_true',
 parser.add_argument('--alu-issue-time-wakeup', action='store_true')
 parser.add_argument('--split-ports', action='store_true')
 parser.add_argument('--buffered-load-forwarding', action='store_true')
+parser.add_argument('--early-load-wakeup', action='store_true')
 parser.add_argument('--writeback', choices=('fixed', 'oldest', 'round-robin'),
                     default='fixed')
 parser.add_argument('--compact-issue', action='store_true')
@@ -88,6 +89,9 @@ if profile_args.profile:
 args = parser.parse_args()
 if args.prioritize_store_addresses and not (args.native and args.compact_issue):
     parser.error('Store address prioritization requires the native compact queue.')
+if args.early_load_wakeup and not (args.native and args.compact_issue and
+                                 args.alu_issue_time_wakeup and args.buffered_load_forwarding):
+    parser.error('Early load wakeup requires native compact issue, ALU wakeup, and buffered load forwarding.')
 if args.issue < 2 or args.mem_issue < 2 or args.rob < 2 or args.rob & (args.rob - 1):
     parser.error('Use at least two slots per queue and a power-of-two ROB.')
 if args.pregs < 33:
@@ -120,6 +124,7 @@ if args.native:
     general.PRIORITIZE_STORE_ADDRESSES = args.prioritize_store_addresses
     general.ALU_ISSUE_TIME_WAKEUP = args.alu_issue_time_wakeup
     general.BUFFERED_LOAD_FORWARDING = args.buffered_load_forwarding
+    general.EARLY_LOAD_WAKEUP = args.early_load_wakeup
     general.MUL_NSTAGES = args.multiply_stages
     general.BTB_INDEX_BITS = args.btb_bits
     general.DIRECTION_INDEX_BITS = args.direction_bits
