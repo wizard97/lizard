@@ -30,6 +30,7 @@ def configure_core(args):
         ALU_ISSUE_TIME_WAKEUP=True,
         BUFFERED_LOAD_FORWARDING=True,
         EARLY_LOAD_WAKEUP=args.early_load_wakeup,
+        STORE_FORWARD_RAM_BITS=23 if args.store_load_forwarding else 0,
         WRITEBACK_POLICY='oldest',
         DIV_NSTEPS=32,
         PREDICTOR_MODE=args.predictor,
@@ -89,6 +90,7 @@ def main():
     parser.add_argument('--out', required=True, help='write the generated proc.sv to this path')
     parser.add_argument('--profile', choices=('baseline', 'doom32'), default='baseline')
     parser.add_argument('--early-load-wakeup', action='store_true')
+    parser.add_argument('--store-load-forwarding', action='store_true')
     parser.add_argument('--split-branch-resolution', action='store_true')
     parser.add_argument('--mem-issue', type=int,
                         help='override the memory issue queue depth')

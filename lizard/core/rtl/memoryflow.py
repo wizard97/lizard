@@ -27,7 +27,6 @@ def store_pending_method(addr, size, nslots, forward=False):
 class MemoryFlowManagerInterface(Interface):
 
   def __init__(s, addr_len, max_size, nslots, forward_ram_bits=0):
-    assert forward_ram_bits == 0 or 3 <= forward_ram_bits < addr_len
     s.nslots = nslots
     s.max_size = max_size
     s.StoreID = canonicalize_type(clog2nz(nslots))
@@ -292,11 +291,14 @@ class MemoryFlowManager(Model):
     s.forward_candidates = Wire(slots)
     s.forward_store_addr = [Wire(s.interface.Addr) for _ in range(slots)]
     s.forward_store_size = [Wire(s.interface.Size) for _ in range(slots)]
+    s.forward_store_mask = [Wire(8) for _ in range(slots)]
+    s.forward_store_word = [Wire(64) for _ in range(slots)]
     s.forward_age = [Wire(seq_nbits) for _ in range(slots)]
     s.forward_newer = [Wire(slots) for _ in range(slots)]
-    s.forward_winner = Wire(slots)
+    s.forward_hits = [Wire(slots) for _ in range(8)]
+    s.forward_coverage = Wire(8)
     s.forward_word = Wire(64)
-    s.forward_offset = Wire(3)
+    s.forward_load_mask = Wire(8)
 
     for i in range(slots):
       s.connect(s.forward_store_addr[i], s.store_address_table.dump_out[i].addr)
@@ -312,42 +314,47 @@ class MemoryFlowManager(Model):
         normal_ram = addr[ram_bits:addr_bits] == 0 and aligned
         s.forward_blockers[i].v = live and (
             not known or (s.older_store[i] and not normal_ram))
-        s.forward_candidates[i].v = s.overlapped_and_live[i]
+        s.forward_candidates[i].v = (live and known and s.older_store[i] and
+            addr[3:ram_bits] == s.store_pending_addr[3:ram_bits])
         s.forward_age[i].v = s.store_seq[i] - s.rob_head
+        s.forward_store_mask[i].v = ((Bits(8, 1) << size) - 1) << addr[0:3]
+        s.forward_store_word[i].v = (
+            s.store_data_table.dump_out[i] << concat(addr[0:3], Bits(3, 0)))
 
       @s.combinational
       def newer_stores(i=i):
         for j in range(slots):
           s.forward_newer[i][j].v = s.forward_age[j] > s.forward_age[i]
 
+    for lane in range(8):
       @s.combinational
-      def select_store(i=i):
-        # Overlapping naturally aligned accesses are nested when the
-        # store is at least as wide as the load.
-        s.forward_winner[i].v = (
-            s.forward_candidates[i] and
-            (s.forward_candidates & s.forward_newer[i]) == 0 and
-            s.forward_store_size[i] >= s.store_pending_size and
-            s.data_valid_table.dump_out[i])
+      def find_writers(lane=lane):
+        for i in range(slots):
+          s.forward_hits[lane][i].v = (
+              s.forward_candidates[i] and s.forward_store_mask[i][lane])
 
-    @s.combinational
-    def select_data():
-      word = Bits(64, 0)
-      offset = Bits(3, 0)
-      for i in range(slots):
-        if s.forward_winner[i]:
-          word = word | s.store_data_table.dump_out[i]
-          offset = offset | s.forward_store_addr[i][0:3]
-      s.forward_word.v = word
-      s.forward_offset.v = s.store_pending_addr[0:3] - offset
+      @s.combinational
+      def select_byte(lane=lane, low=lane * 8, high=(lane + 1) * 8):
+        # Select the youngest writer even if its data has yet to arrive.
+        # An older ready store must not substitute a stale byte.
+        data = Bits(8, 0)
+        ready = Bits(1, 0)
+        for i in range(slots):
+          if (s.forward_hits[lane][i] and
+              (s.forward_hits[lane] & s.forward_newer[i]) == 0 and
+              s.data_valid_table.dump_out[i]):
+            data = data | s.forward_store_word[i][low:high]
+            ready = Bits(1, 1)
+        s.forward_word[low:high].v = data
+        s.forward_coverage[lane].v = ready
 
     @s.combinational
     def forward():
       addr = s.store_pending_addr
       size = s.store_pending_size
+      s.forward_load_mask.v = ((Bits(8, 1) << size) - 1) << addr[0:3]
       s.store_pending_forward_valid.v = (
-          s.forward_winner != 0 and s.forward_blockers == 0 and
-          addr[ram_bits:addr_bits] == 0 and
-          (concat(Bits(1, 0), addr[0:3]) & (size - 1)) == 0)
-      s.store_pending_forward_data.v = s.forward_word >> concat(
-          s.forward_offset, Bits(3, 0))
+          s.forward_blockers == 0 and addr[ram_bits:addr_bits] == 0 and
+          (concat(Bits(1, 0), addr[0:3]) & (size - 1)) == 0 and
+          (s.forward_load_mask & s.forward_coverage) == s.forward_load_mask)
+      s.store_pending_forward_data.v = s.forward_word >> concat(addr[0:3], Bits(3, 0))
