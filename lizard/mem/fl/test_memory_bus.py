@@ -24,13 +24,12 @@ class TestMemoryBusFL(FLModel):
     super(TestMemoryBusFL, s).__init__(memory_bus_interface)
     if initial_memory is None:
       initial_memory = {}
-    if delays is None:
-      delays = [0] * memory_bus_interface.num_ports
-    s.delays = delays
-    s.data_nbytes = s.interface.data_nbytes
-    s.data_nbits = s.data_nbytes * 8
-    s.num_ports = memory_bus_interface.num_ports
+    s.num_ports = len(s.interface.port_suffixes)
+    s.delays = [0] * s.num_ports if delays is None else delays
+    assert len(s.delays) == s.num_ports
     s.MemMsg = s.interface.MemMsg
+    s.data_nbytes = s.MemMsg.data_nbytes
+    s.data_nbits = s.data_nbytes * 8
     s.max_addr = s.MemMsg.req.addr._max
 
     s.state(
@@ -39,22 +38,25 @@ class TestMemoryBusFL(FLModel):
     )
     s.mem = initial_memory
 
-    for i in range(s.num_ports):
-      recv_name = 'recv_{}'.format(i)
-      send_name = 'send_{}'.format(i)
-      cl_delay_name = 'cl_delay_{}'.format(i)
+    for i, suffix in enumerate(s.interface.port_suffixes):
+      recv_name = 'mb_recv_' + suffix
+      send_name = 'mb_send_' + suffix
+      cl_delay_name = 'cl_delay_' + suffix
+      has_reply = bool(s.interface[recv_name].rets)
       s.model_method_explicit(cl_delay_name, partial(s.cl_delay, i), False)
       s.ready_method_explicit(recv_name, partial(s.recv_rdy, i), False)
       s.ready_method_explicit(send_name, partial(s.send_rdy, i), False)
-      s.model_method_explicit(recv_name, partial(s.recv, i), False)
-      s.model_method_explicit(send_name, partial(s.send, i), False)
+      s.model_method_explicit(recv_name, partial(s.recv, i, has_reply), False)
+      s.model_method_explicit(send_name, partial(s.send, i, suffix == 'load'),
+                              False)
 
   def recv_rdy(s, port):
     return s.results_delay[port] == 0
 
-  def recv(s, port):
+  def recv(s, port, has_reply):
     s.results_delay[port] = -1
-    return s.results[port]
+    if has_reply:
+      return s.results[port]
 
   def cl_delay(s, port):
     if s.results_delay[port] != -1:
@@ -64,9 +66,13 @@ class TestMemoryBusFL(FLModel):
   def send_rdy(s, port):
     return s.results_delay[port] == -1
 
-  def send(s, port, msg):
-    s.results_delay[port], s.results[port] = s.delays[port], s.handle_request(
-        msg)
+  def send(s, port, tagged_load, msg):
+    reply = s.handle_request(msg)
+    if tagged_load:
+      # The board protocol carries the high load-tag bit in the test field.
+      reply.test = msg.data[0]
+    s.results_delay[port] = s.delays[port]
+    s.results[port] = reply
 
   def handle_request(s, req):
     nbytes = int(req.len_)

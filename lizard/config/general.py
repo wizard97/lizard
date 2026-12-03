@@ -4,6 +4,7 @@ import attr as _attr
 
 from pymtl import *
 from lizard.bitutil import clog2
+from lizard.core.rtl.memoryflow import StoreForwardingMode as _StoreForwardingMode
 
 XLEN = 64
 XLEN_BYTES = XLEN // 8
@@ -60,13 +61,6 @@ class PredictorMode(_Enum):
   GSHARE_PRECOMPUTE = 'gshare-precompute'
 
 
-class StoreForwardingMode(_Enum):
-  """Choose how an eligible load looks up pending stores."""
-
-  SINGLE = 'single'
-  BYTE = 'byte'
-
-
 @_attr.s(frozen=True)
 class ProcConfig(object):
   """Select per-core options at elaboration time.
@@ -96,7 +90,7 @@ class ProcConfig(object):
   store_forward_ram_bits = _attr.ib(default=0)
 
   # Select one covering store or independently select each requested byte.
-  store_forwarding_mode = _attr.ib(default=StoreForwardingMode.SINGLE)
+  store_forwarding_mode = _attr.ib(default=_StoreForwardingMode.SINGLE)
 
   # Announce the ALU destination when dispatch reserves result capacity.
   alu_issue_time_wakeup = _attr.ib(default=False)
@@ -217,7 +211,7 @@ _DEFAULT_CONFIGS = {
         _FPGA_SMALL_CONFIG,
         prioritize_store_addresses=True,
         store_forward_ram_bits=23,
-        store_forwarding_mode=StoreForwardingMode.BYTE,
+        store_forwarding_mode=_StoreForwardingMode.BYTE,
         prioritize_oldest_memory_slot=True,
         alu_issue_time_wakeup=True,
         buffered_load_forwarding=True,

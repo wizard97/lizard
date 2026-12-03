@@ -2,14 +2,13 @@
 from util import pythonpath
 from pymtl import *
 from model.translate import translate
-from mem.rtl.memory_bus import MemoryBusInterface
+from mem.rtl.memory_bus import MemMsg
 from core.rtl.proc import ProcInterface, Proc
 import subprocess
 
 
 def gen_verilog(config=None):
-  mbi = MemoryBusInterface(2, 1, 2, 64, 8)
-  proc = Proc(ProcInterface(), mbi.MemMsg, config)
+  proc = Proc(ProcInterface(), MemMsg(1, 2, 64, 8), config)
   proc.explicit_modulename = 'proc'
   translate(proc)
   fname = '{}.v'.format(proc.class_name)

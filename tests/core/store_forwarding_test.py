@@ -1,17 +1,17 @@
 import pytest
 from pymtl import SimulationTool, TranslationTool
 
-from lizard.config.general import StoreForwardingMode
-from lizard.core.rtl.memoryflow import MemoryFlowManager, MemoryFlowManagerInterface
-from lizard.mem.rtl.memory_bus import MemoryBusInterface
+from lizard.core.rtl.memoryflow import (
+    MemoryFlowManager, MemoryFlowManagerInterface, StoreForwardingMode)
+from lizard.mem.rtl.memory_bus import MemMsg
 
 
 @pytest.mark.parametrize('translate', [False, True])
 @pytest.mark.parametrize('mode', [StoreForwardingMode.SINGLE, StoreForwardingMode.BYTE])
 def test_forwarding_mixed_store_sizes(mode, translate):
-  bus = MemoryBusInterface(2, 1, 2, 64, 8)
+  messages = MemMsg(1, 2, 64, 8)
   interface = MemoryFlowManagerInterface(64, 8, 4, 4, store_forwarding=True)
-  mem = MemoryFlowManager(interface, bus.MemMsg, 2, forward_ram_bits=23,
+  mem = MemoryFlowManager(interface, messages, 2, forward_ram_bits=23,
                           forwarding_mode=mode, age_ordered_hazards=False)
   if translate:
     mem = TranslationTool(mem)

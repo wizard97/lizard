@@ -12,6 +12,7 @@ import attr
 from pymtl.tools.translation import verilog
 
 from lizard.config import general
+from lizard.core.rtl.memoryflow import StoreForwardingMode
 
 
 def stabilize_module_names(model, aliases, preserve_legacy_names,
@@ -104,7 +105,7 @@ oldest_slot.add_argument('--no-prioritize-oldest-memory-slot',
 parser.add_argument('--store-forward-ram-bits', type=int, choices=[0] + list(range(3, 64)),
                     help='forward loads below this address width in cacheable RAM')
 parser.add_argument('--store-forwarding', dest='store_forwarding_mode',
-                    choices=[mode.value for mode in general.StoreForwardingMode])
+                    choices=[mode.value for mode in StoreForwardingMode])
 writeback_policy = parser.add_mutually_exclusive_group()
 writeback_policy.add_argument('--oldest-ready-writeback', action='store_true')
 writeback_policy.add_argument('--fixed-priority-writeback',
@@ -141,7 +142,7 @@ overrides = vars(parser.parse_args())
 if 'predictor_mode' in overrides:
     overrides['predictor_mode'] = general.PredictorMode(overrides['predictor_mode'])
 if 'store_forwarding_mode' in overrides:
-    overrides['store_forwarding_mode'] = general.StoreForwardingMode(
+    overrides['store_forwarding_mode'] = StoreForwardingMode(
         overrides['store_forwarding_mode'])
 profile = PROFILES[overrides.pop('profile')]
 i9_128_layout = overrides.pop('i9_128_layout')
@@ -169,11 +170,11 @@ if not (1 <= config.store_credits <= config.store_queue_size and
     parser.error('Use power-of-two store tracking and speculation depths.')
 
 from lizard.core.rtl.proc import Proc, ProcInterface
-from lizard.mem.rtl.memory_bus import MemoryBusInterface
+from lizard.mem.rtl.memory_bus import MemMsg
 
-bus = MemoryBusInterface(2, 1, 2, 64, 8)
-req = bus.MemMsg.req()
-resp = bus.MemMsg.resp()
+messages = MemMsg(1, 2, 64, 8)
+req = messages.req()
+resp = messages.resp()
 
 # These are the packed interfaces expected by the board wrapper.
 assert req.nbits == 136 and resp.nbits == 76
@@ -185,7 +186,7 @@ for msg, layout in (
 ):
     assert {name: (field.start, field.stop) for name, field in msg.bitfields.items()} == layout
 
-cpu = Proc(ProcInterface(), bus.MemMsg, config)
+cpu = Proc(ProcInterface(), messages, config)
 cpu.explicit_modulename = 'proc'
 cpu.elaborate()
 # PyMTL hashes the address of callable constructor arguments into module names.

@@ -70,20 +70,15 @@ def main():
     if out_dir == source_dir:
         parser.error("--out must be a separate build directory")
     out_dir.mkdir(parents=True, exist_ok=True)
-    proc = args.proc.resolve()
+    proc_rtl = args.proc.resolve()
     os.chdir(out_dir)
     for name in SOURCES:
+        source = source_dir / name
         if name == "proc.sv":
-            # Efinity rejects bit-selects applied to a packed vector slice.
-            # Select the same bit directly for the two generated load-tag fields.
-            rtl = proc.read_text()
-            rtl = rtl.replace("mb_recv_msg[(71)-1:69][0]", "mb_recv_msg[69]")
-            rtl = rtl.replace("mb_send_msg[(64)-1:0][0]", "mb_send_msg[0]")
-            Path(name).write_text(rtl)
-        else:
-            source = (source_dir.parent / "common" if name == "lizard_uncached.sv"
-                      else source_dir)
-            shutil.copyfile(source / name, name)
+            source = proc_rtl
+        elif name == "lizard_uncached.sv":
+            source = source_dir.parent / "common" / name
+        shutil.copyfile(source, name)
     for suffix in ("peri.xml", "sdc"):
         name = f"{TOP}.{suffix}"
         shutil.copyfile(source_dir / name, name)
