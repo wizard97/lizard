@@ -40,7 +40,7 @@ PREDICTOR_ARGS = --direction-predictor $(DIRECTION_PREDICTOR)
 ifeq ($(DIRECTION_PREDICTOR),hashed-perceptron)
 SEED ?= 23
 ROUTE_THREADS ?= 4
-SIGNOFF_MHZ ?= 164
+BOARD_MHZ ?= 163
 PREDICTOR_ARGS += --perceptron-index-bits $(PERCEPTRON_INDEX_BITS) \
                   --perceptron-weight-bits $(PERCEPTRON_WEIGHT_BITS) \
                   --perceptron-histories $(PERCEPTRON_HISTORIES) \
@@ -57,7 +57,8 @@ RTL_ARGS = CPU_ARGS="$(CPU_ARGS)"
 endif
 CORE_RTL_FLAGS = $(if $(filter --dual-retire,$(CPU_ARGS)),-DLIZARD_DUAL_RETIRE)
 ROUTE_THREADS ?= 5
-SIGNOFF_MHZ ?= 160
+BOARD_MHZ ?= 160
+SIGNOFF_MHZ ?= $(BOARD_MHZ)
 JOBS ?= 4
 
 CORE := $(OUT)/core/proc.sv
@@ -78,13 +79,14 @@ bitstream: guest rtl
 	test -x "$(EFINITY_PYTHON)"
 	env -u PYTHONPATH "$(EFINITY_PYTHON)" build.py --proc "$(CORE)" --game "$(GUEST)" \
 		--wad "$(WAD)" --out "$(OUT)/efinity" $(if $(SEED),--seed "$(SEED)") --dcache-ways "$(DCACHE_WAYS)" \
-		--map-threads "$(MAP_THREADS)" --route-threads "$(ROUTE_THREADS)" --signoff-mhz "$(SIGNOFF_MHZ)" $(CACHE_BUILD_ARGS) \
+		--map-threads "$(MAP_THREADS)" --route-threads "$(ROUTE_THREADS)" --board-mhz "$(BOARD_MHZ)" \
+		--signoff-mhz "$(SIGNOFF_MHZ)" $(CACHE_BUILD_ARGS) \
 		$(if $(ROUTE_PERIOD_NS),--route-period-ns "$(ROUTE_PERIOD_NS)")
 
 sim: guest rtl
 	env -u PYTHONHOME -u PYTHONPATH $(VERILATOR) --cc --exe --build --assert -j $(JOBS) \
 		-O3 -CFLAGS "-O3 $(CACHE_CPP_FLAGS)" -Wno-fatal -Wno-USEBEFOREDECL --top-module ti375_game \
-		-GCLOCK_MHZ=160 -DLIZARD_NATIVE -DLIZARD_ICACHE_LINE_BITS=6 -DLIZARD_DCACHE_LINE_BITS=6 \
+		-GCLOCK_MHZ=$(BOARD_MHZ) -DLIZARD_NATIVE -DLIZARD_ICACHE_LINE_BITS=6 -DLIZARD_DCACHE_LINE_BITS=6 \
 		-DLIZARD_DCACHE_WAYS=$(DCACHE_WAYS) $(CACHE_RTL_FLAGS) $(CORE_RTL_FLAGS) \
 		--Mdir "$(OUT)/game-sim" "$(CORE)" $(CACHE_RTL) ti375_game.sv "$(CURDIR)/game_sim.cpp"
 	"$(OUT)/game-sim/Vti375_game" "$(GUEST)" "$(WAD)"

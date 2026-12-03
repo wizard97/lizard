@@ -1,5 +1,9 @@
     wire clk = axi0_ACLK;
     wire reset;
+`ifdef LIZARD_TI375_AXI_PLL
+    assign axi_pll_refclk = axi_ref_clk;
+    assign axi_pll_resetn = ddr_pll_lock;
+`endif
     // Keep the hard controller's reference design's startup sequence.
     assign cfg_sel = 0;
     assign cfg_reset = 0;
@@ -7,7 +11,18 @@
     assign phy_rstn = ddr_pll_lock;
     assign ctrl_rstn = ddr_pll_lock;
     assign ddr_pll_rstn = 1;
+`ifdef LIZARD_TI375_AXI_PLL
+    wire axi_locked = ddr_pll_lock && axi_pll_lock;
+    (* async_reg = "true" *) reg [2:0] axi_reset_pipe = 0;
+    always @(posedge clk or negedge axi_locked)
+        if (!axi_locked)
+            axi_reset_pipe <= 0;
+        else
+            axi_reset_pipe <= {axi_reset_pipe[1:0], 1'b1};
+    assign axi0_ARESETn = axi_reset_pipe[2];
+`else
     assign axi0_ARESETn = ddr_pll_lock;
+`endif
     assign regARESETn = ddr_pll_lock;
     assign {regARADDR, regARID, regARLEN, regARSIZE, regARBURST, regARVALID} = '0;
     assign {regAWADDR, regAWID, regAWLEN, regAWSIZE, regAWBURST, regAWVALID} = '0;
@@ -15,7 +30,7 @@
 
     (* async_reg = "true" *) reg [2:0] memory_up = 0;
     always @(posedge clk)
-        memory_up <= {memory_up[1:0], cfg_done && ddr_pll_lock};
+        memory_up <= {memory_up[1:0], cfg_done && axi0_ARESETn};
     assign reset = !memory_up[2];
 
     assign {axi0_ARQOS, axi0_AWQOS, axi0_AWID, axi0_ARID, axi0_AWLEN,

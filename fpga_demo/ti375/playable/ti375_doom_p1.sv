@@ -56,6 +56,10 @@ module ti375_doom_p1 #(
     output          phy_rstn,
     output          ctrl_rstn,
     input           ddr_pll_lock,
+`ifdef LIZARD_TI375_AXI_PLL
+    input           axi_pll_lock, axi_pll_feedback, axi_ref_clk,
+    output          axi_pll_refclk, axi_pll_resetn,
+`endif
     output          ddr_pll_rstn,
     // Hard DDR control-register interface.
     input           regACLK,
