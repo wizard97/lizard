@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 from load import read_payload
 
@@ -18,7 +19,9 @@ from fpga_demo.ti375.build_efinity import stage_core, write_project
 
 TOP = "ti375_doom_p1"
 PERIOD_NS = 6.25
-TWO_WAY_ROUTE_PERIOD_NS = 6.172840
+TWO_WAY_MAP_PERIOD_NS = 6.172840
+TWO_WAY_ROUTE_PERIOD_NS = 6.060606
+TWO_WAY_SEED = 59
 BOARD_SOURCES = (f"{TOP}.sv", "ti375_axi_line.sv", "ti375_boot.sv", "ti375_uart.sv",
                  "pattern.sv", "ti375_game.sv", "ti375_doom_video.sv")
 TIMING_ROW = re.compile(r"^\s*(\S+)\s+(\S+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+\([RF]-[RF]\)\s*$", re.M)
@@ -41,7 +44,38 @@ def check_timing(report, period_ns=PERIOD_NS):
               f"HDMI output {min(float(r[3]) for r in video):+.3f} ns", flush=True)
 
 
-def route_and_export(runner, target, threads, manifest, period_ns=PERIOD_NS):
+
+def core_constraints(path, period_ns):
+    constraints, count = re.subn(
+        r"(?m)^(create_clock -period )[\d.]+( -name axi0_ACLK\b)",
+        rf"\g<1>{period_ns:.6f}\2", path.read_text(),
+    )
+    if count != 1:
+        raise RuntimeError("Expected one core clock constraint")
+    return constraints
+
+
+def check_board_clock(target, efinity):
+    reports = target / "outflow"
+    report = reports / f"{TOP}.board-clock.timing.rpt"
+    # Detail STA reads the routed database from its working directory.
+    with TemporaryDirectory(prefix="board-clock-", dir=target) as directory:
+        analysis = Path(directory)
+        sources = {path.name: path for folder in (reports, target)
+                   for path in folder.glob(f"{TOP}.*")}
+        for name, path in sources.items():
+            (analysis / name).symlink_to(path)
+        constraints = core_constraints(target / f"{TOP}.sdc", PERIOD_NS)
+        (analysis / "verify.sdc").write_text(constraints)
+        (analysis / "verify.tcl").write_text("read_sdc verify.sdc\nreport_clocks -stdout\n")
+        with report.open("w") as log:
+            subprocess.run([str(efinity / "bin/efx_detail_sta"), "--prj", f"{TOP}.xml",
+                            "-t", "verify.tcl"], cwd=analysis, stdout=log,
+                           stderr=subprocess.STDOUT, check=True)
+    check_timing(report)
+
+
+def route_and_export(runner, target, efinity, threads, manifest, period_ns=PERIOD_NS):
     reports = target / "outflow"
     route = [*runner, "--flow", "pnr", "--pnr_opts", f"max_threads={threads}",
              "optimization_level=TIMING_3"]
@@ -54,7 +88,13 @@ def route_and_export(runner, target, threads, manifest, period_ns=PERIOD_NS):
         print("Efinity router crashed. Retrying from the mapped netlist.", flush=True)
         subprocess.run(route, cwd=target, check=True)
 
-    check_timing(reports / f"{TOP}.timing.rpt", period_ns)
+    try:
+        check_timing(reports / f"{TOP}.timing.rpt", period_ns)
+    except RuntimeError:
+        if period_ns >= PERIOD_NS:
+            raise
+        print("Checking the routed design at the 160 MHz board clock.", flush=True)
+        check_board_clock(target, efinity)
     routed = target / f"{TOP}.lbf"
     bitstream = reports / f"{TOP}.bit"
     hex_file = bitstream.with_suffix(".hex")
@@ -73,10 +113,12 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--seed", type=int)
     parser.add_argument("--dcache-ways", type=int, choices=(1, 2), default=2)
-    parser.add_argument("--map-threads", type=int, default=6)
+    parser.add_argument("--map-threads", type=int)
     parser.add_argument("--route-threads", type=int, default=5)
     args = parser.parse_args()
-    if min(args.map_threads, args.route_threads) < 1:
+    two_way = args.dcache_ways == 2
+    map_threads = args.map_threads if args.map_threads is not None else (4 if two_way else 6)
+    if min(map_threads, args.route_threads) < 1:
         parser.error("thread counts must be positive")
     if not os.environ.get("EFINITY_HOME"):
         parser.error("Source Efinity's bin/setup.sh before building")
@@ -98,8 +140,7 @@ def main():
     for stale in (bitstream, hex_file, manifest_path):
         stale.unlink(missing_ok=True)
 
-    two_way = args.dcache_ways == 2
-    seed = args.seed if args.seed is not None else (13 if two_way else 23)
+    seed = args.seed if args.seed is not None else (TWO_WAY_SEED if two_way else 23)
     route_period = TWO_WAY_ROUTE_PERIOD_NS if two_way else PERIOD_NS
     stage_core(args.proc.resolve(), target, 4, 6, True, dcache_ways=args.dcache_ways)
     for name in (*BOARD_SOURCES[1:], "ti375_board.svh", f"{TOP}.peri.xml"):
@@ -107,13 +148,8 @@ def main():
     # The PLL remains at 160 MHz. Give the router a tighter setup target
     # for the two-way build to reproduce the qualified placement.
     sdc = HERE / f"{TOP}.sdc"
-    constraints, count = re.subn(
-        r"(?m)^(create_clock -period )[\d.]+( -name axi0_ACLK\b)",
-        rf"\g<1>{route_period:.6f}\2", sdc.read_text(),
-    )
-    if count != 1:
-        raise RuntimeError("Expected one core clock constraint")
-    (target / sdc.name).write_text(constraints)
+    map_period = TWO_WAY_MAP_PERIOD_NS if two_way else PERIOD_NS
+    (target / sdc.name).write_text(core_constraints(sdc, map_period))
     top = (HERE / f"{TOP}.sv").read_text()
     game_lines = (manifest["game_bytes"] + 63) // 64
     top, count = re.subn(r"\bGAME_LINES=\d+", f"GAME_LINES={game_lines}", top)
@@ -124,10 +160,12 @@ def main():
     write_project(target / f"{TOP}.xml", version, seed, (*BOARD_SOURCES, *core_sources), top=TOP)
 
     runner = [sys.executable, str(efinity / "scripts/efx_run.py"), f"{TOP}.xml"]
-    subprocess.run([*runner, "--flow", "map", "--map_opts", f"max_threads={args.map_threads}"],
+    subprocess.run([*runner, "--flow", "map", "--map_opts", f"max_threads={map_threads}"],
                    cwd=target, check=True)
+    if route_period != map_period:
+        (target / sdc.name).write_text(core_constraints(sdc, route_period))
     subprocess.run([*runner, "--flow", "interface"], cwd=target, check=True)
-    route_and_export(runner, target, args.route_threads, manifest, route_period)
+    route_and_export(runner, target, efinity, args.route_threads, manifest, route_period)
 
 
 if __name__ == "__main__":

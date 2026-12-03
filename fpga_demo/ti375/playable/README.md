@@ -40,12 +40,13 @@ out="$demo/build"
 make -C "$demo" bitstream BUILD="$out" DOOM_SRC="$DOOM_SRC" WAD="$WAD"
 ```
 
-The Makefile generates the same Lizard core RTL as the baseline Ti375
-timing harness and builds the RV64 guest with memory-mapped framebuffer
-writes. The two-way build defaults to seed 13 and a 6.173 ns routing
-constraint for the core. The PLL programs the core and AXI port at
-160 MHz. Both the core and 74.25 MHz HDMI pixel clock must pass setup
-and hold checks before the build exports the JTAG image.
+The two-way build uses a 128-entry XOR-indexed fast BTB, a 256-entry
+late indirect target table, 4,096 two-bit gshare counters with 12 bits
+of history, and a four-entry RAS with BRAM checkpoints. It defaults to
+seed 59 and a 6.061 ns routing constraint. The PLL runs the core and AXI
+port at 160 MHz. If the routed image misses the tighter constraint,
+Efinity rechecks setup and hold at the board clock before exporting the
+JTAG image. This check includes the 74.25 MHz HDMI timing relationships.
 
 Build outputs include `$out/efinity/outflow/ti375_doom_p1.bit`, its
 timing report, the payload manifest, and `$out/guest/game.bin`. Use a
@@ -110,16 +111,18 @@ use doors and switches, and Esc or Enter for the menu.
 
 | D-cache | Route seed | Routed core Fmax | Setup slack at 160 MHz | Hold slack |
 | --- | ---: | ---: | ---: | ---: |
-| Two-way | 13 | 162.39 MHz | +0.092 ns | +0.012 ns |
+| Two-way, tuned predictor | 59 | 164.231 MHz | +0.161 ns | +0.012 ns |
+| Two-way, previous predictor | 13 | 162.390 MHz | +0.092 ns | +0.012 ns |
 | Direct-mapped reference | 23 | 161.71 MHz | +0.066 ns | +0.012 ns |
 
-The two-way image uses **90,858 XLRs (25.04%)**, **208 block RAMs
-(7.74%)**, and **23 DSPs (1.71%)**. In the 28-workload RTL simulation
-suite with DDR modeled at 160 MHz, the two-way cache gave a **1.56%**
-geometric mean speedup. The timed Doom replay moved from **0.717 to
-0.775 IPC** and from **95.42 to 103.16 projected FPS**. The playable
-guest passed rendering and movement simulation. The direct-mapped
-reference also ran E1M1 on the physical board's P1 HDMI output.
+The tuned two-way image uses **80,196 XLRs (22.10%)**, **208 block RAMs
+(7.74%)**, and **23 DSPs (1.71%)**. It saves 10,662 XLRs versus the
+previous two-way build. In the 28-workload RTL suite at 160 MHz modeled
+DDR timing, geometric mean IPC rose from **0.8144 to 0.8354** and overall
+branch prediction accuracy at execution rose from **89.87% to 93.37%**.
+The timed Doom replay remained at **0.775 IPC and 103.16 projected FPS**.
+The playable guest passed rendering and movement simulation. The
+direct-mapped reference ran E1M1 on the board's P1 HDMI output.
 
 The hard DDR pin map, controller settings, and DDR interface timing
 constraints are adapted from the MIT-licensed
