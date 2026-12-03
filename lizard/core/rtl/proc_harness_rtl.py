@@ -3,7 +3,7 @@ from collections import deque
 from pymtl import *
 from lizard.model.test_harness import TestHarness
 from lizard.model.wrapper import wrap_to_rtl, wrap_to_cl
-from lizard.mem.rtl.memory_bus import MemoryBusInterface
+from lizard.mem.rtl.memory_bus import MemMsg, MemoryBusInterface
 from lizard.mem.fl.test_memory_bus import TestMemoryBusFL
 from lizard.core.rtl.proc_debug_bus import ProcDebugBusInterface
 from lizard.core.fl.test_proc_debug_bus import TestProcDebugBusFL
@@ -25,8 +25,9 @@ class ProcTestHarness(Model):
                imem_delay=0,
                dmem_delay=0,
                config=None):
-    s.mbi = MemoryBusInterface(2, 1, 2, 64, 8)
-    s.tmb = TestMemoryBusFL(s.mbi, initial_mem, [imem_delay, dmem_delay])
+    s.mbi = MemoryBusInterface(MemMsg(1, 2, 64, 8))
+    s.tmb = TestMemoryBusFL(s.mbi, initial_mem,
+                            [imem_delay, dmem_delay, dmem_delay])
     s.mb = wrap_to_rtl(s.tmb)
 
     s.dbi = ProcDebugBusInterface(XLEN)
@@ -44,10 +45,10 @@ class ProcTestHarness(Model):
     # waits for store acknowledgments before retiring the fence.
     s.connect(s.dut.data_fence_done, 1)
     s.connect(s.dut.memory_control_turnover, 1)
-    s.connect_m(s.mb.recv_0, s.dut.mb_recv_0)
-    s.connect_m(s.mb.send_0, s.dut.mb_send_0)
-    s.connect_m(s.mb.recv_1, s.dut.mb_recv_1)
-    s.connect_m(s.mb.send_1, s.dut.mb_send_1)
+    for suffix in s.mbi.port_suffixes:
+      for direction in ('mb_recv_', 'mb_send_'):
+        name = direction + suffix
+        s.connect_m(getattr(s.mb, name), getattr(s.dut, name))
     s.connect_m(s.db.recv, s.dut.db_recv)
     s.connect_m(s.db.send, s.dut.db_send)
 

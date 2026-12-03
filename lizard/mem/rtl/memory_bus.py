@@ -198,40 +198,35 @@ class MemMsg(object):
                                                         s.data_nbytes)
 
 
+def split_data_port_methods(MemMsg):
+  """Carry tagged loads and committed stores on independent handshakes."""
+  return (
+      MethodSpec('mb_send_load', {'msg': MemMsg.req}, None, call=True, rdy=True),
+      MethodSpec('mb_recv_load', None, {'msg': MemMsg.resp}, call=True, rdy=True),
+      MethodSpec('mb_send_store', {'msg': MemMsg.req}, None, call=True, rdy=True),
+      MethodSpec('mb_recv_store', None, None, call=True, rdy=True),
+  )
+
+
 class MemoryBusInterface(Interface):
+  """Test memory methods for fetch, load data, and store acknowledgments."""
 
-  def __init__(s, num_ports, opaque_nbits, test_nbits, addr_nbits, data_nbytes):
-    s.num_ports = num_ports
-    s.opaque_nbits = opaque_nbits
-    s.test_nbits = test_nbits
-    s.addr_nbits = addr_nbits
-    s.data_nbytes = data_nbytes
+  def __init__(s, MemMsg):
+    s.MemMsg = MemMsg
+    s.port_suffixes = ('0', 'store', 'load')
+    data_methods = {method.name: method
+                    for method in split_data_port_methods(MemMsg)}
 
-    s.MemMsg = MemMsg(opaque_nbits, test_nbits, addr_nbits, data_nbytes)
-
-    methods = []
-    for i in range(num_ports):
+    methods = [
+        MethodSpec('cl_delay_0', call=False, rdy=False),
+        MethodSpec('mb_recv_0', None, {'msg': MemMsg.resp}),
+        MethodSpec('mb_send_0', {'msg': MemMsg.req}, None),
+    ]
+    # Process a committed store before a data read accepted on the same edge.
+    for suffix in s.port_suffixes[1:]:
       methods.extend([
-          MethodSpec(
-              'cl_delay_{}'.format(i),
-              args=None,
-              rets=None,
-              call=False,
-              rdy=False,
-          ),
-          MethodSpec(
-              'recv_{}'.format(i),
-              args=None,
-              rets={'msg': s.MemMsg.resp},
-              call=True,
-              rdy=True,
-          ),
-          MethodSpec(
-              'send_{}'.format(i),
-              args={'msg': s.MemMsg.req},
-              rets=None,
-              call=True,
-              rdy=True,
-          ),
+          MethodSpec('cl_delay_' + suffix, call=False, rdy=False),
+          data_methods['mb_recv_' + suffix],
+          data_methods['mb_send_' + suffix],
       ])
     super(MemoryBusInterface, s).__init__(methods)

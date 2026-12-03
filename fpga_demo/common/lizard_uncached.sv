@@ -1,4 +1,4 @@
-// Serialize the two core ports onto an aligned 64-bit DRAM word interface.
+// Service instruction, load, and store requests through one DRAM word port.
 module lizard_uncached #(parameter integer ADDRESS_BITS = 23) (
     input wire clk, reset,
     output wire mem_valid, mem_write,
@@ -41,6 +41,14 @@ module lizard_uncached #(parameter integer ADDRESS_BITS = 23) (
     assign mem_mask = low_mask << address[2:0];
     assign mem_wdata = request[63:0] << shift;
 
+    // The word port serves one transaction at a time. Grant committed stores
+    // priority when both core data ports can send on the same cycle.
+    wire load_send, store_send, load_recv, store_recv;
+    wire [135:0] load_request, store_request;
+    assign send_call[1] = load_send | store_send;
+    assign recv_call[1] = load_recv | store_recv;
+    assign data_request = store_send ? store_request : load_request;
+
     proc cpu (
         .clk(clk), .reset(reset),
         .db_recv_call(), .db_recv_rdy(1'b0), .db_recv_msg(64'b0),
@@ -49,10 +57,13 @@ module lizard_uncached #(parameter integer ADDRESS_BITS = 23) (
         .mb_send_0_msg(instruction_request),
         .mb_recv_0_call(recv_call[0]), .mb_recv_0_rdy(recv_ready[0]),
         .mb_recv_0_msg(reply),
-        .mb_send_1_call(send_call[1]), .mb_send_1_rdy(send_ready[1]),
-        .mb_send_1_msg(data_request),
-        .mb_recv_1_call(recv_call[1]), .mb_recv_1_rdy(recv_ready[1]),
-        .mb_recv_1_msg(reply),
+        .mb_send_load_call(load_send), .mb_send_load_rdy(send_ready[1] && !store_send),
+        .mb_send_load_msg(load_request),
+        .mb_send_store_call(store_send), .mb_send_store_rdy(send_ready[1]),
+        .mb_send_store_msg(store_request),
+        .mb_recv_load_call(load_recv), .mb_recv_load_rdy(recv_ready[1] && !mem_write),
+        .mb_recv_load_msg(reply),
+        .mb_recv_store_call(store_recv), .mb_recv_store_rdy(recv_ready[1] && mem_write),
         .instruction_invalidate(), .retired(), .data_fence_request(),
         .data_fence_done(1'b1), .core_turnover(1'b1)
     );
