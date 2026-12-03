@@ -55,9 +55,10 @@ def core_constraints(path, period_ns):
     return constraints
 
 
-def check_board_clock(target, efinity):
+def check_clock(target, efinity, period_ns):
     reports = target / "outflow"
-    report = reports / f"{TOP}.board-clock.timing.rpt"
+    label = "board-clock" if period_ns == PERIOD_NS else "signoff"
+    report = reports / f"{TOP}.{label}.timing.rpt"
     # Detail STA reads the routed database from its working directory.
     with TemporaryDirectory(prefix="board-clock-", dir=target) as directory:
         analysis = Path(directory)
@@ -65,17 +66,29 @@ def check_board_clock(target, efinity):
                    for path in folder.glob(f"{TOP}.*")}
         for name, path in sources.items():
             (analysis / name).symlink_to(path)
-        constraints = core_constraints(target / f"{TOP}.sdc", PERIOD_NS)
+        constraints = core_constraints(target / f"{TOP}.sdc", period_ns)
         (analysis / "verify.sdc").write_text(constraints)
         (analysis / "verify.tcl").write_text("read_sdc verify.sdc\nreport_clocks -stdout\n")
         with report.open("w") as log:
             subprocess.run([str(efinity / "bin/efx_detail_sta"), "--prj", f"{TOP}.xml",
                             "-t", "verify.tcl"], cwd=analysis, stdout=log,
                            stderr=subprocess.STDOUT, check=True)
-    check_timing(report)
+    check_timing(report, period_ns)
 
 
-def route_and_export(runner, target, efinity, threads, manifest, period_ns=PERIOD_NS):
+def check_signoff(target, efinity, route_period_ns, signoff_period_ns):
+    if route_period_ns <= signoff_period_ns:
+        try:
+            check_timing(target / "outflow" / f"{TOP}.timing.rpt", route_period_ns)
+            return
+        except RuntimeError:
+            if route_period_ns == signoff_period_ns:
+                raise
+    print(f"Checking the routed design at {1000 / signoff_period_ns:g} MHz.", flush=True)
+    check_clock(target, efinity, signoff_period_ns)
+
+
+def route_and_export(runner, target, efinity, threads, manifest, route_period_ns, signoff_period_ns):
     reports = target / "outflow"
     route = [*runner, "--flow", "pnr", "--pnr_opts", f"max_threads={threads}",
              "optimization_level=TIMING_3"]
@@ -88,13 +101,7 @@ def route_and_export(runner, target, efinity, threads, manifest, period_ns=PERIO
         print("Efinity router crashed. Retrying from the mapped netlist.", flush=True)
         subprocess.run(route, cwd=target, check=True)
 
-    try:
-        check_timing(reports / f"{TOP}.timing.rpt", period_ns)
-    except RuntimeError:
-        if period_ns >= PERIOD_NS:
-            raise
-        print("Checking the routed design at the 160 MHz board clock.", flush=True)
-        check_board_clock(target, efinity)
+    check_signoff(target, efinity, route_period_ns, signoff_period_ns)
     routed = target / f"{TOP}.lbf"
     bitstream = reports / f"{TOP}.bit"
     hex_file = bitstream.with_suffix(".hex")
@@ -119,6 +126,7 @@ def main():
     parser.add_argument("--writeback-queue", action="store_true")
     parser.add_argument("--second-miss-slot", action="store_true")
     parser.add_argument("--route-period-ns", type=float)
+    parser.add_argument("--signoff-mhz", type=int, default=160)
     args = parser.parse_args()
     if args.writeback_queue and not args.stream_dcache:
         parser.error("--writeback-queue requires --stream-dcache")
@@ -126,6 +134,9 @@ def main():
         parser.error("--second-miss-slot requires --writeback-queue")
     if args.route_period_ns is not None and not 0 < args.route_period_ns <= PERIOD_NS:
         parser.error("--route-period-ns must be positive and at most 6.25")
+    if args.signoff_mhz < 160:
+        parser.error("--signoff-mhz must be at least the 160 MHz board clock")
+    signoff_period = 1000 / args.signoff_mhz
     two_way = args.dcache_ways == 2
     map_threads = args.map_threads if args.map_threads is not None else (4 if two_way else 6)
     if min(map_threads, args.route_threads) < 1:
@@ -190,7 +201,7 @@ def main():
     if route_period != map_period:
         (target / sdc.name).write_text(core_constraints(sdc, route_period))
     subprocess.run([*runner, "--flow", "interface"], cwd=target, check=True)
-    route_and_export(runner, target, efinity, args.route_threads, manifest, route_period)
+    route_and_export(runner, target, efinity, args.route_threads, manifest, route_period, signoff_period)
 
 
 if __name__ == "__main__":

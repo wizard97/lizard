@@ -40,6 +40,7 @@ PREDICTOR_ARGS = --direction-predictor $(DIRECTION_PREDICTOR)
 ifeq ($(DIRECTION_PREDICTOR),hashed-perceptron)
 SEED ?= 23
 ROUTE_THREADS ?= 4
+SIGNOFF_MHZ ?= 164
 PREDICTOR_ARGS += --perceptron-index-bits $(PERCEPTRON_INDEX_BITS) \
                   --perceptron-weight-bits $(PERCEPTRON_WEIGHT_BITS) \
                   --perceptron-histories $(PERCEPTRON_HISTORIES) \
@@ -56,6 +57,7 @@ RTL_ARGS = CPU_ARGS="$(CPU_ARGS)"
 endif
 CORE_RTL_FLAGS = $(if $(filter --dual-retire,$(CPU_ARGS)),-DLIZARD_DUAL_RETIRE)
 ROUTE_THREADS ?= 5
+SIGNOFF_MHZ ?= 160
 JOBS ?= 4
 
 CORE := $(OUT)/core/proc.sv
@@ -76,7 +78,7 @@ bitstream: guest rtl
 	test -x "$(EFINITY_PYTHON)"
 	env -u PYTHONPATH "$(EFINITY_PYTHON)" build.py --proc "$(CORE)" --game "$(GUEST)" \
 		--wad "$(WAD)" --out "$(OUT)/efinity" $(if $(SEED),--seed "$(SEED)") --dcache-ways "$(DCACHE_WAYS)" \
-		--map-threads "$(MAP_THREADS)" --route-threads "$(ROUTE_THREADS)" $(CACHE_BUILD_ARGS) \
+		--map-threads "$(MAP_THREADS)" --route-threads "$(ROUTE_THREADS)" --signoff-mhz "$(SIGNOFF_MHZ)" $(CACHE_BUILD_ARGS) \
 		$(if $(ROUTE_PERIOD_NS),--route-period-ns "$(ROUTE_PERIOD_NS)")
 
 sim: guest rtl
