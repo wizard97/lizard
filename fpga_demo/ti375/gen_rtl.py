@@ -36,6 +36,7 @@ def configure_core(args):
         WRITEBACK_POLICY='oldest',
         DIV_NSTEPS=32,
         PREDICTOR_MODE=args.predictor,
+        LATE_DIRECTION_PREDICTOR=args.direction_predictor,
         SPLIT_BRANCH_RESOLUTION=args.split_branch_resolution or args.predictor != 'baseline',
         RAS_BRAM=args.ras_mode != 'registers',
         FAST_BTB_INDEX_BITS=args.fast_btb_bits,
@@ -64,6 +65,10 @@ def configure_core(args):
         ('DIRECTION_INDEX_BITS', args.direction_bits),
         ('HISTORY_BITS', args.history_bits),
         ('HISTORY_CAPTURE_BITS', args.history_capture_bits),
+        ('PERCEPTRON_INDEX_BITS', args.perceptron_index_bits),
+        ('PERCEPTRON_WEIGHT_BITS', args.perceptron_weight_bits),
+        ('PERCEPTRON_HISTORIES', args.perceptron_histories),
+        ('PERCEPTRON_THRESHOLD', args.perceptron_threshold),
         ('RAS_DEPTH', args.ras_depth),
         ('RAS_SNAPSHOT_BITS', args.ras_snapshot_bits),
     ):
@@ -87,6 +92,18 @@ def stabilize_module_names(model, aliases):
         stabilize_module_names(child, aliases)
 
 
+def perceptron_histories(value):
+    try:
+        histories = tuple(int(item) for item in value.split(','))
+    except ValueError:
+        raise argparse.ArgumentTypeError('Expected comma-separated integer history lengths')
+    if not 2 <= len(histories) <= 8 or tuple(sorted(set(histories))) != histories:
+        raise argparse.ArgumentTypeError('Expected two to eight increasing history lengths')
+    if histories[0] != 0 or not 2 <= histories[-1] <= 64:
+        raise argparse.ArgumentTypeError('Start with a zero-history bank and use 2 to 64 history bits')
+    return histories
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', required=True, help='write the generated proc.sv to this path')
@@ -107,6 +124,12 @@ def main():
     parser.add_argument('--ras-snapshot-bits', type=int, choices=(4, 8))
     parser.add_argument('--predictor', choices=('baseline', 'fast', 'gshare',
                         'gshare-btb', 'gshare-direct', 'gshare-precompute'), default='baseline')
+    parser.add_argument('--direction-predictor', choices=('gshare', 'hashed-perceptron'),
+                        default='gshare')
+    parser.add_argument('--perceptron-index-bits', type=int, choices=range(4, 13))
+    parser.add_argument('--perceptron-weight-bits', type=int, choices=range(3, 13))
+    parser.add_argument('--perceptron-histories', type=perceptron_histories)
+    parser.add_argument('--perceptron-threshold', type=int)
     parser.add_argument('--fast-btb-bits', type=int, choices=range(5, 11), default=7)
     parser.add_argument('--fast-btb-raw-index', action='store_true')
     parser.add_argument('--late-btb-bits', type=int, choices=(0, 8, 9, 10, 11, 12), default=10)
@@ -119,7 +142,13 @@ def main():
         parser.error('At least two memory issue queue slots are required')
     if args.pregs is not None and args.pregs < 33:
         parser.error('At least one spare physical register is required')
+    if args.direction_predictor == 'hashed-perceptron' and args.predictor in ('baseline', 'fast'):
+        parser.error('The hashed perceptron needs a pipelined late direction predictor')
     configure_core(args)
+    if args.direction_predictor == 'hashed-perceptron':
+        score_bits = general.PERCEPTRON_WEIGHT_BITS + clog2(len(general.PERCEPTRON_HISTORIES)) + 1
+        if not 0 <= general.PERCEPTRON_THRESHOLD < 1 << (score_bits - 1):
+            parser.error('The perceptron training threshold must fit its signed score')
     if not (general.HISTORY_BITS <= general.DIRECTION_INDEX_BITS and
             general.HISTORY_CAPTURE_BITS <= general.DIRECTION_INDEX_BITS):
         parser.error('History and capture widths must fit the direction index')

@@ -79,6 +79,14 @@ and to check the 720p raster and framebuffer page flip, use Verilator 5.
 make -C "$demo" sim BUILD="$out" DOOM_SRC="$DOOM_SRC" WAD="$WAD"
 ```
 
+For predictor experiments, set `DIRECTION_PREDICTOR=hashed-perceptron`.
+This selects four 128-entry BRAM-backed banks of signed seven-bit weights,
+history lengths 0, 4, 12, and 24, and a training threshold of 16.
+The `PERCEPTRON_INDEX_BITS`, `PERCEPTRON_WEIGHT_BITS`,
+`PERCEPTRON_HISTORIES`, and `PERCEPTRON_THRESHOLD` variables override
+those settings. Use a separate build directory and qualify timing
+for the selected configuration.
+
 The seed-59 build reached 161.031 MHz with 0.040 ns setup and
 0.012 ns hold slack at 160 MHz. It used 82,768 XLRs, 208 BRAMs and
 23 DSPs. The modeled Doom replay reached 0.824 IPC and 109.71 FPS at

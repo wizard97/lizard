@@ -68,8 +68,12 @@ endmodule""".format(
 def map_predictor_memories(rtl, predictor):
     memories = []
     if hasattr(predictor, 'direction'):
-        # Both direction tables use this same translated memory module.
-        memories.append(predictor.direction.predict_ram.ram)
+        # The prediction and training copies use the same RAM module.
+        direction = predictor.direction
+        if hasattr(direction, 'banks'):
+            memories.append(direction.banks[0].predict_ram.ram)
+        else:
+            memories.append(direction.predict_ram.ram)
     if hasattr(predictor, 'jump_targets'):
         memories.append(predictor.jump_targets.ram.ram)
     if hasattr(predictor.ras, 'checkpoint_ram'):

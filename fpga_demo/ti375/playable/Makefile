@@ -31,7 +31,22 @@ CACHE_CPP_FLAGS += -DCACHE_SECOND_MISS
 endif
 MAP_THREADS ?= $(if $(filter 2,$(DCACHE_WAYS)),4,6)
 ifeq ($(DCACHE_WAYS),2)
-CPU_ARGS ?= --predictor gshare-precompute --fast-btb-bits 7 --late-btb-bits 8 --direction-bits 12 --history-bits 12 --history-capture-bits 5 --ras-depth 4 --ras-mode early-bram --store-load-forwarding --oldest-ready-memory-slot --dual-retire
+DIRECTION_PREDICTOR ?= gshare
+PERCEPTRON_INDEX_BITS ?= 7
+PERCEPTRON_WEIGHT_BITS ?= 7
+PERCEPTRON_HISTORIES ?= 0,4,12,24
+PERCEPTRON_THRESHOLD ?= 16
+PREDICTOR_ARGS = --direction-predictor $(DIRECTION_PREDICTOR)
+ifeq ($(DIRECTION_PREDICTOR),hashed-perceptron)
+PREDICTOR_ARGS += --perceptron-index-bits $(PERCEPTRON_INDEX_BITS) \
+                  --perceptron-weight-bits $(PERCEPTRON_WEIGHT_BITS) \
+                  --perceptron-histories $(PERCEPTRON_HISTORIES) \
+                  --perceptron-threshold $(PERCEPTRON_THRESHOLD)
+endif
+CPU_ARGS ?= --predictor gshare-precompute --fast-btb-bits 7 --late-btb-bits 8 \
+            --direction-bits 12 --history-bits 12 --history-capture-bits 5 \
+            --ras-depth 4 --ras-mode early-bram --store-load-forwarding \
+            --oldest-ready-memory-slot --dual-retire $(PREDICTOR_ARGS)
 RTL_ARGS = CPU_ARGS="$(CPU_ARGS)"
 endif
 CORE_RTL_FLAGS = $(if $(filter --dual-retire,$(CPU_ARGS)),-DLIZARD_DUAL_RETIRE)
