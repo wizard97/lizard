@@ -73,10 +73,11 @@ FLASH ?= $(OUT)/sim_flash.bin
 BITSTREAM ?= $(OUT)/lizard-i9-$(CLOCK)mhz.bit
 WAD ?= $(if $(DOOM_SRC),$(DOOM_SRC)/doom1.wad)
 PUREDOOM_HEADER := $(if $(DOOM_SRC),$(DOOM_SRC)/PureDOOM.h)
+GAME_DEFINES ?= -DI9_PLAYABLE -DWAD_WORD_IO -DI9_FRAME_DMA
 GAME_FLAGS := -O3 -fno-inline-functions -fno-peel-loops -fno-unswitch-loops -g -std=gnu11 \
 	-fsigned-char -fwrapv -fno-strict-aliasing -mstrict-align -march=rv64im_zicsr_zifencei \
 	-mabi=lp64 -ffreestanding -fno-tree-loop-distribute-patterns -nostdlib \
-	-DI9_PLAYABLE -DWAD_WORD_IO -DI9_FRAME_DMA
+	$(GAME_DEFINES)
 
 .PHONY: rtl bitstream sim sim-bus sim-dhrystone flash FORCE
 rtl: $(OUT)/proc.sv

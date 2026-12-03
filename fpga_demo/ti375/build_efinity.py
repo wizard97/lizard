@@ -15,12 +15,12 @@ import xml.etree.ElementTree as ET
 TOP = "lizard_ti375_timing"
 DEVICE = "Ti375C529"
 NS = "http://www.efinixinc.com/enf_proj"
-SOURCES = ("proc.sv", "lizard_icache.sv", "lizard_dcache.sv", "lizard_cached.sv", f"{TOP}.sv")
+CORE_SOURCES = ("proc.sv", "lizard_icache.sv", "lizard_dcache.sv", "lizard_cached.sv")
 
 
-def write_project(path, version, seed, sources):
+def write_project(path, version, seed, sources, top=TOP):
     ET.register_namespace("efx", NS)
-    project = ET.Element(f"{{{NS}}}project", name=TOP, sw_version=version)
+    project = ET.Element(f"{{{NS}}}project", name=top, sw_version=version)
 
     def add(parent, tag, **attributes):
         return ET.SubElement(parent, f"{{{NS}}}{tag}", attributes)
@@ -30,11 +30,11 @@ def write_project(path, version, seed, sources):
     add(device, "device", name=DEVICE)
     add(device, "timing_model", name="C4")
     design = add(project, "design_info", def_veri_version="verilog_2k", def_vhdl_version="vhdl_2008")
-    add(design, "top_module", name=TOP)
+    add(design, "top_module", name=top)
     for source in sources:
         add(design, "design_file", name=source, version="default", library="default")
     constraints = add(project, "constraint_info")
-    add(constraints, "sdc_file", name=f"{TOP}.sdc")
+    add(constraints, "sdc_file", name=f"{top}.sdc")
     add(project, "misc_info")
     add(project, "ip_info")
     add(project, "synthesis", tool_name="efx_map")
@@ -81,6 +81,45 @@ def configure_board(efinity):
     design.save()
 
 
+def stage_core(proc, out_dir, icache_ways, icache_line_bits, line_transfers):
+    """Prepare the generated core and caches for Efinity mapping."""
+    source_dir = Path(__file__).resolve().parent
+    sources = CORE_SOURCES + ("lizard_line_port.sv",) if line_transfers else CORE_SOURCES
+    for name in sources:
+        if name == "proc.sv":
+            # Efinity rejects bit-selects applied to a packed vector slice.
+            # Select the same bit directly for the two generated load-tag fields.
+            rtl = proc.read_text()
+            rtl = rtl.replace("mb_recv_msg[(71)-1:69][0]", "mb_recv_msg[69]")
+            rtl = rtl.replace("mb_send_msg[(64)-1:0][0]", "mb_send_msg[0]")
+            # PyMTL emits a backwards bridge for the two statically
+            # driven entries of the mixed combinational next_crossed array.
+            for index in re.findall(r"^  assign next_crossed\$(\d+) = (?!next_crossed\[).+;$", rtl, re.M):
+                going_backwards = rf"^  assign next_crossed\${index} = next_crossed\[\s*{int(index)}\];$"
+                rtl, count = re.subn(going_backwards,
+                    f"  assign next_crossed[{int(index)}] = next_crossed${index};", rtl, flags=re.M)
+                if count != 1:
+                    raise RuntimeError(f"Unexpected next_crossed bridge for index {index}")
+            if '`ifdef LIZARD_EFX_PREDICTOR_RAM' in rtl:
+                rtl = '`define LIZARD_EFX_PREDICTOR_RAM\n' + rtl
+            (out_dir / name).write_text(rtl)
+        elif name == "lizard_dcache.sv":
+            config = "`define LIZARD_EFX_BANKS\n"
+            if line_transfers:
+                config += "`define LIZARD_DCACHE_LINE_BITS 6\n"
+            (out_dir / name).write_text(config + (source_dir / name).read_text())
+        elif name == "lizard_line_port.sv":
+            shutil.copyfile(source_dir.parent / "common" / name, out_dir / name)
+        elif name == "lizard_cached.sv":
+            (out_dir / name).write_text("`define LIZARD_NATIVE\n" + (source_dir / name).read_text())
+        elif name == "lizard_icache.sv" and icache_ways == 4:
+            cache = source_dir.parent / "common/lizard_icache_associative.sv"
+            (out_dir / name).write_text(f"`define LIZARD_ICACHE_LINE_BITS {icache_line_bits}\n" + cache.read_text())
+        else:
+            shutil.copyfile(source_dir / name, out_dir / name)
+    return sources
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--proc", type=Path, required=True, help="Generated proc.sv")
@@ -125,49 +164,17 @@ def main():
         parser.error("--out must be a separate build directory")
     out_dir.mkdir(parents=True, exist_ok=True)
     os.chdir(out_dir)
-    sources = SOURCES + ("lizard_line_port.sv",) if args.line_transfers else SOURCES
-    for name in sources:
-        if name == "proc.sv":
-            # Efinity rejects bit-selects applied to a packed vector slice.
-            # Select the same bit directly for the two generated load-tag fields.
-            rtl = proc.read_text()
-            rtl = rtl.replace("mb_recv_msg[(71)-1:69][0]", "mb_recv_msg[69]")
-            rtl = rtl.replace("mb_send_msg[(64)-1:0][0]", "mb_send_msg[0]")
-            # PyMTL emits a backwards bridge for the two statically
-            # driven entries of the mixed combinational next_crossed array.
-            for index in re.findall(r"^  assign next_crossed\$(\d+) = (?!next_crossed\[).+;$", rtl, re.M):
-                going_backwards = rf"^  assign next_crossed\${index} = next_crossed\[\s*{int(index)}\];$"
-                rtl, count = re.subn(going_backwards,
-                    f"  assign next_crossed[{int(index)}] = next_crossed${index};", rtl, flags=re.M)
-                if count != 1:
-                    raise RuntimeError(f"Unexpected next_crossed bridge for index {index}")
-            if '`ifdef LIZARD_EFX_PREDICTOR_RAM' in rtl:
-                rtl = '`define LIZARD_EFX_PREDICTOR_RAM\n' + rtl
-            Path(name).write_text(rtl)
-        elif name == "lizard_dcache.sv":
-            config = "`define LIZARD_EFX_BANKS\n"
-            if args.line_transfers:
-                config += "`define LIZARD_DCACHE_LINE_BITS 6\n"
-            Path(name).write_text(config + (source_dir / name).read_text())
-        elif name == "lizard_line_port.sv":
-            shutil.copyfile(source_dir.parent / "common" / name, name)
-        elif name == "lizard_cached.sv":
-            Path(name).write_text("`define LIZARD_NATIVE\n" + (source_dir / name).read_text())
-        elif name == "lizard_icache.sv" and args.icache_ways == 4:
-            cache = source_dir.parent / "common/lizard_icache_associative.sv"
-            Path(name).write_text(f"`define LIZARD_ICACHE_LINE_BITS {args.icache_line_bits}\n" + cache.read_text())
-        elif name == f"{TOP}.sv":
-            config = (
-                f"`define LIZARD_TI375_ICACHE_INDEX {args.icache_index}\n"
-                f"`define LIZARD_TI375_DCACHE_INDEX {args.dcache_index}\n"
-            )
-            if args.line_transfers:
-                config += "`define LIZARD_LINE_TRANSFERS\n"
-            Path(name).write_text(config + (source_dir / name).read_text())
-        else:
-            shutil.copyfile(source_dir / name, name)
+    sources = stage_core(proc, out_dir, args.icache_ways, args.icache_line_bits, args.line_transfers)
+    top_source = f"{TOP}.sv"
+    config = (
+        f"`define LIZARD_TI375_ICACHE_INDEX {args.icache_index}\n"
+        f"`define LIZARD_TI375_DCACHE_INDEX {args.dcache_index}\n"
+    )
+    if args.line_transfers:
+        config += "`define LIZARD_LINE_TRANSFERS\n"
+    Path(top_source).write_text(config + (source_dir / top_source).read_text())
 
-    write_project(Path(f"{TOP}.xml"), version, args.seed, sources)
+    write_project(Path(f"{TOP}.xml"), version, args.seed, (*CORE_SOURCES, top_source, *sources[len(CORE_SOURCES):]))
     configure_board(efinity)
     Path(f"{TOP}.sdc").write_text(
         f"create_clock -name core -period {args.period_ns:.12g} [get_ports {{clk}}]\n"
