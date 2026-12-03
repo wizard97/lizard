@@ -101,6 +101,27 @@ module lizard_i9_playable #(
     wire [135:0] request0, request1;
     wire [75:0] response;
     wire instruction_wait, data_wait, retired, data_fence;
+`ifdef LIZARD_LINE_TRANSFERS
+    wire [1:0] cache_call, cache_ready, cache_take, cache_reply_ready;
+    wire [135:0] cache_request [0:1];
+    wire [75:0] cache_reply [0:1];
+    lizard_line_port instruction_line (
+        .clk(sys_clk), .reset(!booted), .cache_call(cache_call[0]), .cache_take(cache_take[0]),
+        .cache_request(cache_request[0]), .cache_ready(cache_ready[0]),
+        .cache_reply_ready(cache_reply_ready[0]), .cache_reply(cache_reply[0]),
+        .memory_call(request_call[0]), .memory_take(response_call[0]),
+        .memory_request(request0), .memory_ready(request_ready[0]),
+        .memory_reply_ready(response_ready[0]), .memory_reply(response)
+    );
+    lizard_line_port data_line (
+        .clk(sys_clk), .reset(!booted), .cache_call(cache_call[1]), .cache_take(cache_take[1]),
+        .cache_request(cache_request[1]), .cache_ready(cache_ready[1]),
+        .cache_reply_ready(cache_reply_ready[1]), .cache_reply(cache_reply[1]),
+        .memory_call(request_call[1]), .memory_take(response_call[1]),
+        .memory_request(request1), .memory_ready(request_ready[1]),
+        .memory_reply_ready(response_ready[1]), .memory_reply(response)
+    );
+`endif
     lizard_cached #(.DATA_PIPE(DATA_PIPE), .ICACHE_INDEX_BITS(ICACHE_INDEX_BITS),
 `ifndef I9_SPLIT_CACHE
                     .REQUEST_FIFO_BYPASS(REQUEST_FIFO_BYPASS),
@@ -108,6 +129,20 @@ module lizard_i9_playable #(
                     .DCACHE_INDEX_BITS(DCACHE_INDEX_BITS),
                     .DIRECTION_INDEX_BITS(DIRECTION_INDEX_BITS)) core (
         .clk(sys_clk), .reset(!booted),
+`ifdef LIZARD_LINE_TRANSFERS
+        .mb_recv_0_call(cache_take[0]),
+        .mb_recv_0_msg(cache_reply[0]),
+        .mb_recv_0_rdy(cache_reply_ready[0]),
+        .mb_send_0_call(cache_call[0]),
+        .mb_send_0_msg(cache_request[0]),
+        .mb_send_0_rdy(cache_ready[0]),
+        .mb_recv_1_call(cache_take[1]),
+        .mb_recv_1_msg(cache_reply[1]),
+        .mb_recv_1_rdy(cache_reply_ready[1]),
+        .mb_send_1_call(cache_call[1]),
+        .mb_send_1_msg(cache_request[1]),
+        .mb_send_1_rdy(cache_ready[1]),
+`else
         .mb_send_0_call(request_call[0]), .mb_send_0_rdy(request_ready[0]),
         .mb_send_0_msg(request0),
         .mb_recv_0_call(response_call[0]), .mb_recv_0_rdy(response_ready[0]),
@@ -116,6 +151,7 @@ module lizard_i9_playable #(
         .mb_send_1_msg(request1),
         .mb_recv_1_call(response_call[1]), .mb_recv_1_rdy(response_ready[1]),
         .mb_recv_1_msg(response),
+`endif
         .db_send_call(debug_call), .db_send_rdy(1'b1), .db_send_msg(debug_value),
         .db_recv_call(), .db_recv_rdy(1'b0), .db_recv_msg(64'b0),
         .cache_hit(), .cache_miss(), .cache_fill_wait(instruction_wait), .cache_requests(),
@@ -147,7 +183,11 @@ module lizard_i9_playable #(
     wire pixels_we, palette_we, present, video_busy;
     wire [12:0] pixels_addr;
 
+`ifdef LIZARD_LINE_TRANSFERS
+    i9_game_bus #(.LINE_TRANSFERS(1)) bus (
+`else
     i9_game_bus bus (
+`endif
         .clk(sys_clk), .reset(reset), .booted(booted),
         .request_call(request_call), .request_ready(request_ready),
         .request0(request0), .request1(request1), .response_call(response_call),

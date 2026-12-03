@@ -50,6 +50,21 @@ ports. `CACHE=classic REQUEST_BYPASS=1` lets the older D-cache accept an
 incoming request directly when the request FIFO is empty. The
 [legacy guide](legacy.md) records earlier scratchpad and arithmetic experiments.
 
+
+## Experimental 64-byte line transfers
+
+```bash
+make -C fpga_demo/ecp5 LINE_TRANSFERS=1 BUILD=build-line64 bitstream
+make -C fpga_demo/ecp5 LINE_TRANSFERS=1 BUILD=build-line64 sim FLASH=/path/to/sim_flash.bin
+```
+
+This option selects 64-byte lines in the four-way I-cache and the classic
+D-cache. The caches issue one line command to the board bus for an SDRAM
+refill. The bus services the line in four 16-byte chunks through its L2
+and the SDRAM controller's native four-beat reads. Dirty writebacks stream
+eight words and acknowledge completion after the final SDRAM write.
+Boot, flash reads, MMIO, and framebuffer DMA use the existing board paths.
+
 ## Board measurements
 
 The default full-board replay reached **18.99 FPS at 32.5 MHz**. The

@@ -64,6 +64,29 @@ module lizard_ti375_timing #(
             response_shift <= {response_shift[356:0], 1'b0};
     end
 
+`ifdef LIZARD_LINE_TRANSFERS
+    wire [1:0] cache_call, cache_ready, cache_take, cache_reply_ready;
+    wire [135:0] cache_request [0:1];
+    wire [75:0] cache_reply [0:1];
+
+    lizard_line_port instruction_line (
+        .clk(clk), .reset(reset), .cache_call(cache_call[0]), .cache_take(cache_take[0]),
+        .cache_request(cache_request[0]), .cache_ready(cache_ready[0]),
+        .cache_reply_ready(cache_reply_ready[0]), .cache_reply(cache_reply[0]),
+        .memory_call(mb_send_0_call), .memory_take(mb_recv_0_call),
+        .memory_request(mb_send_0_msg), .memory_ready(mb_send_0_rdy),
+        .memory_reply_ready(mb_recv_0_rdy), .memory_reply(mb_recv_0_msg)
+    );
+    lizard_line_port data_line (
+        .clk(clk), .reset(reset), .cache_call(cache_call[1]), .cache_take(cache_take[1]),
+        .cache_request(cache_request[1]), .cache_ready(cache_ready[1]),
+        .cache_reply_ready(cache_reply_ready[1]), .cache_reply(cache_reply[1]),
+        .memory_call(mb_send_1_call), .memory_take(mb_recv_1_call),
+        .memory_request(mb_send_1_msg), .memory_ready(mb_send_1_rdy),
+        .memory_reply_ready(mb_recv_1_rdy), .memory_reply(mb_recv_1_msg)
+    );
+`endif
+
     lizard_cached #(
         .ICACHE_INDEX_BITS(ICACHE_INDEX_BITS),
         .DCACHE_INDEX_BITS(DCACHE_INDEX_BITS),
@@ -77,6 +100,20 @@ module lizard_ti375_timing #(
         .db_send_call(db_send_call),
         .db_send_msg(db_send_msg),
         .db_send_rdy(db_send_rdy),
+`ifdef LIZARD_LINE_TRANSFERS
+        .mb_recv_0_call(cache_take[0]),
+        .mb_recv_0_msg(cache_reply[0]),
+        .mb_recv_0_rdy(cache_reply_ready[0]),
+        .mb_send_0_call(cache_call[0]),
+        .mb_send_0_msg(cache_request[0]),
+        .mb_send_0_rdy(cache_ready[0]),
+        .mb_recv_1_call(cache_take[1]),
+        .mb_recv_1_msg(cache_reply[1]),
+        .mb_recv_1_rdy(cache_reply_ready[1]),
+        .mb_send_1_call(cache_call[1]),
+        .mb_send_1_msg(cache_request[1]),
+        .mb_send_1_rdy(cache_ready[1]),
+`else
         .mb_recv_0_call(mb_recv_0_call),
         .mb_recv_0_msg(mb_recv_0_msg),
         .mb_recv_0_rdy(mb_recv_0_rdy),
@@ -89,6 +126,7 @@ module lizard_ti375_timing #(
         .mb_send_1_call(mb_send_1_call),
         .mb_send_1_msg(mb_send_1_msg),
         .mb_send_1_rdy(mb_send_1_rdy),
+`endif
         .cache_hit(cache_hit),
         .cache_miss(cache_miss),
         .cache_fill_wait(cache_fill_wait),

@@ -28,6 +28,13 @@ ICACHE_INDEX ?= 10
 ICACHE_LINE_BITS ?= 4
 DCACHE_INDEX ?= 10
 CACHE ?= classic
+LINE_TRANSFERS ?= 0
+ifeq ($(LINE_TRANSFERS),1)
+ICACHE_WAYS ?= 4
+ICACHE_LINE_BITS := 6
+LINE_FLAGS := -DLIZARD_LINE_TRANSFERS -DLIZARD_DCACHE_LINE_BITS=6
+LINE_RTL := ../common/lizard_line_port.sv
+endif
 ifeq ($(CLOCK),32.5)
 JOBS ?= 2
 REQUEST_BYPASS ?= 1
@@ -44,6 +51,11 @@ REQUEST_BYPASS ?= 0
 CPU_ARGS ?= --profile $(if $(filter 30 33,$(CLOCK)),33,35)
 endif
 ICACHE_WAYS ?= 1
+ifeq ($(LINE_TRANSFERS),1)
+ifneq ($(ICACHE_WAYS)/$(ICACHE_LINE_BITS),4/6)
+$(error LINE_TRANSFERS=1 requires ICACHE_WAYS=4 and ICACHE_LINE_BITS=6)
+endif
+endif
 ifeq ($(ICACHE_WAYS),4)
 override ICACHE_RTL := ../common/lizard_icache_associative.sv
 ICACHE_FLAGS := -DLIZARD_ICACHE_LINE_BITS=$(ICACHE_LINE_BITS)
@@ -65,7 +77,7 @@ CORE := $(OUT)/proc.sv $(ICACHE_RTL) $(OUT)/lizard_dcache.sv lizard_cached.sv
 else
 $(error CACHE must be classic or split)
 endif
-BOARD := $(addprefix playable/,i9_game_bus.sv i9_game_io.sv i9_sdram.sv i9_spi_read.sv i9_tmds.sv i9_video.sv lizard_i9_playable.sv)
+BOARD := $(LINE_RTL) $(addprefix playable/,i9_game_bus.sv i9_game_io.sv i9_sdram.sv i9_spi_read.sv i9_tmds.sv i9_video.sv lizard_i9_playable.sv)
 PLLS := playable/i9_video_pll.v i9_pll_30.v i9_pll_33.v i9_pll_35.v
 CONFIG := $(OUT)/configuration
 CPU_SRC := $(shell find $(ROOT)/lizard -name '*.py')
@@ -85,7 +97,7 @@ $(OUT):
 	mkdir -p "$@"
 
 $(CONFIG): FORCE | $(OUT)
-	@printf '%s\n' '$(CLOCK)|$(ICACHE_INDEX)|$(DCACHE_INDEX)|$(CPU_ARGS)|$(SEED)|$(CACHE)|$(REQUEST_BYPASS)|$(ICACHE_RTL)|$(ICACHE_WAYS)|$(ICACHE_LINE_BITS)' > "$@.tmp"
+	@printf '%s\n' '$(CLOCK)|$(ICACHE_INDEX)|$(DCACHE_INDEX)|$(CPU_ARGS)|$(SEED)|$(CACHE)|$(REQUEST_BYPASS)|$(ICACHE_RTL)|$(ICACHE_WAYS)|$(ICACHE_LINE_BITS)|$(LINE_TRANSFERS)' > "$@.tmp"
 	@cmp -s "$@.tmp" "$@" && rm "$@.tmp" || mv "$@.tmp" "$@"
 
 $(OUT)/proc.sv: gen_rtl.py ../predictor_ram.py ../rtl_ports.py $(CPU_SRC) $(CONFIG) | $(OUT)
@@ -97,7 +109,7 @@ $(OUT)/lizard_dcache.sv: lizard_dcache.sv | $(OUT)
 
 $(OUT)/mapped.json: $(CORE) $(BOARD) $(PLLS) Makefile
 	$(YOSYS) -Q \
-		-p 'read_verilog -DLIZARD_NATIVE $(CACHE_FLAGS) $(ICACHE_FLAGS) -sv $(CORE) $(BOARD) $(PLLS)' \
+		-p 'read_verilog -DLIZARD_NATIVE $(CACHE_FLAGS) $(ICACHE_FLAGS) $(LINE_FLAGS) -sv $(CORE) $(BOARD) $(PLLS)' \
 		-p 'chparam -set SYS_MHZ $(SYS_MHZ) -set SYS_KHZ $(SYS_KHZ) -set DATA_PIPE 1 -set ICACHE_INDEX_BITS $(ICACHE_INDEX) -set DCACHE_INDEX_BITS $(DCACHE_INDEX) -set REQUEST_FIFO_BYPASS $(REQUEST_BYPASS) $(TOP)' \
 		-p 'synth_ecp5 -top $(TOP) -json $@' > "$(OUT)/synth.log" 2>&1
 
@@ -114,7 +126,7 @@ bitstream: $(OUT)/lizard-i9-$(CLOCK)mhz.bit
 
 $(OUT)/board-sim/V$(TOP): $(CORE) $(BOARD) playable/oddr_model.sv playable/board_sim.cpp Makefile
 	env -u PYTHONHOME -u PYTHONPATH $(VERILATOR) --cc --exe --build -j $(JOBS) --assert -O3 \
-		-Wno-fatal -Wno-USEBEFOREDECL -DI9_SIM -DLIZARD_NATIVE $(CACHE_FLAGS) $(ICACHE_FLAGS) --top-module $(TOP) \
+		-Wno-fatal -Wno-USEBEFOREDECL -DI9_SIM -DLIZARD_NATIVE $(CACHE_FLAGS) $(ICACHE_FLAGS) $(LINE_FLAGS) --top-module $(TOP) \
 		-GSYS_MHZ=$(SYS_MHZ) -GSYS_KHZ=$(SYS_KHZ) -GICACHE_INDEX_BITS=$(ICACHE_INDEX) -GDCACHE_INDEX_BITS=$(DCACHE_INDEX) -GDATA_PIPE=1 -GREQUEST_FIFO_BYPASS=$(REQUEST_BYPASS) \
 		--Mdir "$(OUT)/board-sim" -CFLAGS '-O3 -DI9_CPU_KHZ=$(SYS_KHZ)' \
 		$(CORE) $(BOARD) playable/oddr_model.sv "$(CURDIR)/playable/board_sim.cpp" > "$(OUT)/sim-build.log" 2>&1

@@ -1,3 +1,7 @@
+`ifndef LIZARD_DCACHE_LINE_BITS
+`define LIZARD_DCACHE_LINE_BITS 4
+`endif
+
 // A single refill/writeback engine and a foreground cache lookup. An
 // unrelated hit can return before the older miss. The core supplies a tag
 // for each load. A locked index is looked up again after the fill completes.
@@ -29,8 +33,11 @@ module lizard_dcache #(
     output wire [8:0] inspect_byte
 `endif
 );
-    localparam integer SETS = 1 << INDEX_BITS;
-    localparam integer TAG_BITS = ADDRESS_BITS - INDEX_BITS - 4;
+    localparam integer LINE_BITS = `LIZARD_DCACHE_LINE_BITS;
+    localparam integer BEAT_BITS = LINE_BITS - 3;
+    localparam integer SET_BITS = INDEX_BITS + 4 - LINE_BITS;
+    localparam integer SETS = 1 << SET_BITS;
+    localparam integer TAG_BITS = ADDRESS_BITS - SET_BITS - LINE_BITS;
     localparam [3:0] IDLE = 0, REPLY = 1, FILL_SEND = 2, FILL_RECV = 3,
                      WB_READ = 4, WB_CAPTURE = 5, WB_SEND = 6, WB_RECV = 7,
                      BYPASS_SEND = 8, BYPASS_RECV = 9, SCAN_READ = 10,
@@ -44,7 +51,7 @@ module lizard_dcache #(
     reg [TAG_BITS+1:0] metadata_read;
     reg forward_metadata;
     reg [TAG_BITS-1:0] forwarded_tag;
-    reg [63:0] contents [0:SETS*2-1];
+    reg [63:0] contents [0:(1 << (INDEX_BITS+1))-1];
     reg [63:0] array_word;
     wire [TAG_BITS-1:0] array_tag = forward_metadata ? forwarded_tag : metadata_read[TAG_BITS-1:0];
     reg forward_store;
@@ -58,22 +65,23 @@ module lizard_dcache #(
     reg [TAG_BITS-1:0] victim_tag;
     reg [63:0] victim_word, first_load_word;
     reg [75:0] background_reply;
-    reg beat, flushing;
-    reg [INDEX_BITS-1:0] scan_index;
+    reg [BEAT_BITS-1:0] beat;
+    reg flushing;
+    reg [SET_BITS-1:0] scan_index;
 
     wire [63:0] incoming = request[130:67];
     wire [ADDRESS_BITS-1:0] fg_addr = foreground[67 +: ADDRESS_BITS];
     wire [ADDRESS_BITS-1:0] bg_addr = background[67 +: ADDRESS_BITS];
-    wire [INDEX_BITS-1:0] fg_index = fg_addr[INDEX_BITS+3:4];
-    wire [INDEX_BITS-1:0] bg_index = bg_addr[INDEX_BITS+3:4];
-    wire [INDEX_BITS-1:0] incoming_index = incoming[INDEX_BITS+3:4];
+    wire [SET_BITS-1:0] fg_index = fg_addr[INDEX_BITS+3:LINE_BITS];
+    wire [SET_BITS-1:0] bg_index = bg_addr[INDEX_BITS+3:LINE_BITS];
+    wire [SET_BITS-1:0] incoming_index = incoming[INDEX_BITS+3:LINE_BITS];
     wire [TAG_BITS-1:0] fg_tag = fg_addr[ADDRESS_BITS-1:INDEX_BITS+4];
     wire [TAG_BITS-1:0] bg_tag = bg_addr[ADDRESS_BITS-1:INDEX_BITS+4];
     wire fg_store = foreground[132];
     wire bg_store = background[132];
     wire [2:0] fg_size = foreground[66:64];
     wire [2:0] bg_size = background[66:64];
-    wire [INDEX_BITS-1:0] active_index = flushing ? scan_index : bg_index;
+    wire [SET_BITS-1:0] active_index = flushing ? scan_index : bg_index;
 
     function automatic [63:0] width_mask(input [2:0] size);
         case (size)
@@ -108,9 +116,9 @@ module lizard_dcache #(
     wire returned = memory_response_ready && memory_response_call;
     wire [1:0] bus_status = memory_response[68:67];
     wire fill_write = state == FILL_RECV && returned && bus_status == OK;
-    wire fill_install = fill_write && beat;
-    wire writeback_done = state == WB_RECV && returned && bus_status == OK && beat;
-    wire fill_target = bg_addr[3] == beat;
+    wire fill_install = fill_write && (&beat);
+    wire writeback_done = state == WB_RECV && returned && bus_status == OK && (&beat);
+    wire fill_target = bg_addr[3 +: BEAT_BITS] == beat;
     wire [63:0] bg_word = fill_target ? memory_response[63:0] : first_load_word;
     wire [63:0] bg_value = (bg_word >> {bg_addr[2:0], 3'b000}) & width_mask(bg_size);
     wire [63:0] foreground_word = forward_store ? forwarded_word : array_word;
@@ -131,7 +139,7 @@ module lizard_dcache #(
                   !(locked && fg_index == bg_index) && state != WB_READ;
     wire read_fg = (accept && !(locked && incoming_index == bg_index)) || reread;
     wire [INDEX_BITS:0] fg_read_index = accept ? incoming[INDEX_BITS+3:3] : fg_addr[INDEX_BITS+3:3];
-    wire [INDEX_BITS-1:0] tag_index = state == SCAN_READ ? scan_index : fg_read_index[INDEX_BITS:1];
+    wire [SET_BITS-1:0] tag_index = state == SCAN_READ ? scan_index : fg_read_index[INDEX_BITS:BEAT_BITS];
 
     assign request_ready = !reset && (!foreground_valid || take_hit) && !fence_request &&
                            !flushing && state != WB_READ && state != CLEAR && !writeback_fault;
@@ -174,12 +182,12 @@ module lizard_dcache #(
         // Avoid the block RAM's mixed-port read-during-write behavior.
         // A following hit to the same word sees the just-merged store.
         if (read_fg) begin
-            forward_store <= store_hit && fg_read_index == {fg_index, fg_addr[3]};
-            if (store_hit && fg_read_index == {fg_index, fg_addr[3]})
+            forward_store <= store_hit && fg_read_index == {fg_index, fg_addr[3 +: BEAT_BITS]};
+            if (store_hit && fg_read_index == {fg_index, fg_addr[3 +: BEAT_BITS]})
                 forwarded_word <= store_word;
         end
         if (store_hit || fill_write)
-            contents[store_hit ? {fg_index, fg_addr[3]} : {bg_index, beat}] <=
+            contents[store_hit ? {fg_index, fg_addr[3 +: BEAT_BITS]} : {bg_index, beat}] <=
                 store_hit || (bg_store && fill_target) ? store_word : memory_response[63:0];
         if (state == CLEAR)
             metadata[scan_index] <= 0;
@@ -247,11 +255,11 @@ module lizard_dcache #(
                 FILL_RECV: if (returned) begin
                     if (fill_target)
                         first_load_word <= memory_response[63:0];
-                    if (beat || bus_status != OK) begin
+                    if ((&beat) || bus_status != OK) begin
                         background_reply <= make_reply(background, bus_status, bg_value);
                         state <= REPLY;
                     end else begin
-                        beat <= 1;
+                        beat <= beat + 1'b1;
                         state <= FILL_SEND;
                     end
                 end
@@ -266,8 +274,8 @@ module lizard_dcache #(
                     if (bus_status != OK) begin
                         writeback_fault <= 1;
                         state <= WB_FAILED;
-                    end else if (!beat) begin
-                        beat <= 1;
+                    end else if (!(&beat)) begin
+                        beat <= beat + 1'b1;
                         state <= WB_READ;
                     end else begin
                         beat <= 0;
@@ -308,7 +316,7 @@ module lizard_dcache #(
     end
 
 `ifdef VERILATOR
-    wire [INDEX_BITS-1:0] inspect_index = inspect_address[INDEX_BITS+3:4];
+    wire [SET_BITS-1:0] inspect_index = inspect_address[INDEX_BITS+3:LINE_BITS];
     assign inspect_byte = {metadata[inspect_index][TAG_BITS+1] &&
                            metadata[inspect_index][TAG_BITS-1:0] ==
                            inspect_address[ADDRESS_BITS-1:INDEX_BITS+4],

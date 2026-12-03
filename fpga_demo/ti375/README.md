@@ -48,6 +48,20 @@ consecutive hits, and invalidation including epoch wrap.
 Use `ICACHE_INDEX=10 ICACHE_WAYS=1` in a separate build directory for
 the previous 16 KiB direct-mapped cache.
 
+
+## Experimental 64-byte line transfers
+
+```bash
+make -C fpga_demo/ti375 LINE_TRANSFERS=1 BUILD=build-line64 bitstream sim
+```
+
+This option uses 64-byte lines in both 32 KiB caches and places the line
+adapters inside the timing harness. Each adapter sends a single aligned
+read command and accepts eight 64-bit replies. A write streams eight
+64-bit words and waits for one backing completion. The harness exposes
+the resulting protocol through its registered stimulus and monitor.
+DDR timing in benchmark replay is supplied by the simulated controller.
+
 ## Experimental 32 KiB Doom configuration
 
 `PROFILE=doom32` selects 32 KiB each of I-cache and D-cache, 16 integer

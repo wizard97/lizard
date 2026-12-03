@@ -18,7 +18,7 @@ NS = "http://www.efinixinc.com/enf_proj"
 SOURCES = ("proc.sv", "lizard_icache.sv", "lizard_dcache.sv", "lizard_cached.sv", f"{TOP}.sv")
 
 
-def write_project(path, version, seed):
+def write_project(path, version, seed, sources):
     ET.register_namespace("efx", NS)
     project = ET.Element(f"{{{NS}}}project", name=TOP, sw_version=version)
 
@@ -31,7 +31,7 @@ def write_project(path, version, seed):
     add(device, "timing_model", name="C4")
     design = add(project, "design_info", def_veri_version="verilog_2k", def_vhdl_version="vhdl_2008")
     add(design, "top_module", name=TOP)
-    for source in SOURCES:
+    for source in sources:
         add(design, "design_file", name=source, version="default", library="default")
     constraints = add(project, "constraint_info")
     add(constraints, "sdc_file", name=f"{TOP}.sdc")
@@ -90,6 +90,7 @@ def main():
     parser.add_argument("--icache-index", type=int, default=10)
     parser.add_argument("--icache-ways", type=int, choices=(1, 4), default=1)
     parser.add_argument("--icache-line-bits", type=int, choices=(4, 5, 6), default=4)
+    parser.add_argument("--line-transfers", action="store_true")
     parser.add_argument("--dcache-index", type=int, default=11)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -101,6 +102,9 @@ def main():
         parser.error("cache indices must leave a nonempty tag and at least two D-cache banks")
     if args.icache_ways == 4 and args.icache_index + 4 <= args.icache_line_bits + 2:
         parser.error("the associative I-cache needs at least two sets")
+
+    if args.line_transfers and (args.icache_ways != 4 or args.icache_line_bits != 6):
+        parser.error("line transfers require a four-way 64-byte instruction cache")
 
     efinity_home = os.environ.get("EFINITY_HOME")
     if not efinity_home:
@@ -121,7 +125,8 @@ def main():
         parser.error("--out must be a separate build directory")
     out_dir.mkdir(parents=True, exist_ok=True)
     os.chdir(out_dir)
-    for name in SOURCES:
+    sources = SOURCES + ("lizard_line_port.sv",) if args.line_transfers else SOURCES
+    for name in sources:
         if name == "proc.sv":
             # Efinity rejects bit-selects applied to a packed vector slice.
             # Select the same bit directly for the two generated load-tag fields.
@@ -140,7 +145,12 @@ def main():
                 rtl = '`define LIZARD_EFX_PREDICTOR_RAM\n' + rtl
             Path(name).write_text(rtl)
         elif name == "lizard_dcache.sv":
-            Path(name).write_text("`define LIZARD_EFX_BANKS\n" + (source_dir / name).read_text())
+            config = "`define LIZARD_EFX_BANKS\n"
+            if args.line_transfers:
+                config += "`define LIZARD_DCACHE_LINE_BITS 6\n"
+            Path(name).write_text(config + (source_dir / name).read_text())
+        elif name == "lizard_line_port.sv":
+            shutil.copyfile(source_dir.parent / "common" / name, name)
         elif name == "lizard_cached.sv":
             Path(name).write_text("`define LIZARD_NATIVE\n" + (source_dir / name).read_text())
         elif name == "lizard_icache.sv" and args.icache_ways == 4:
@@ -151,11 +161,13 @@ def main():
                 f"`define LIZARD_TI375_ICACHE_INDEX {args.icache_index}\n"
                 f"`define LIZARD_TI375_DCACHE_INDEX {args.dcache_index}\n"
             )
+            if args.line_transfers:
+                config += "`define LIZARD_LINE_TRANSFERS\n"
             Path(name).write_text(config + (source_dir / name).read_text())
         else:
             shutil.copyfile(source_dir / name, name)
 
-    write_project(Path(f"{TOP}.xml"), version, args.seed)
+    write_project(Path(f"{TOP}.xml"), version, args.seed, sources)
     configure_board(efinity)
     Path(f"{TOP}.sdc").write_text(
         f"create_clock -name core -period {args.period_ns:.12g} [get_ports {{clk}}]\n"
