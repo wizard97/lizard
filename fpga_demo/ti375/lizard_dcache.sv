@@ -2,8 +2,13 @@
 `define LIZARD_DCACHE_LINE_BITS 4
 `endif
 
+`ifndef LIZARD_DCACHE_WAYS
+`define LIZARD_DCACHE_WAYS 1
+`endif
+
 module lizard_dcache #(
     parameter integer INDEX_BITS = 11,
+    parameter integer WAYS = `LIZARD_DCACHE_WAYS,
     parameter integer ADDRESS_BITS = 23
 )(
     input wire clk, reset, fence_request,
@@ -31,11 +36,19 @@ module lizard_dcache #(
 );
     localparam LINE_BITS = `LIZARD_DCACHE_LINE_BITS;
     localparam BEAT_BITS = LINE_BITS - 3;
-    localparam SET_BITS = INDEX_BITS + 4 - LINE_BITS;
+    localparam WAY_BITS = $clog2(WAYS);
+    localparam SET_BITS = INDEX_BITS + 4 - LINE_BITS - WAY_BITS;
     localparam SETS = 1 << SET_BITS;
     localparam TAG_BITS = ADDRESS_BITS - SET_BITS - LINE_BITS;
-    localparam BANK_BITS = INDEX_BITS - 8;
+    // Keep the number and depth of physical data banks fixed across ways.
+    localparam BANK_BITS = INDEX_BITS - 8 - WAY_BITS;
     localparam BANKS = 1 << BANK_BITS;
+    localparam BANK_ID_BITS = (BANK_BITS == 0) ? 1 : BANK_BITS;
+
+    function automatic [BANK_ID_BITS-1:0] bank_of(input [SET_BITS-1:0] index);
+        bank_of = BANK_ID_BITS'(index) & BANK_ID_BITS'(BANKS - 1);
+    endfunction
+
     localparam [2:0] FREE=0, QUEUED=1, PICKED=2, PROBE=3, RETRY=4, BACKGROUND=5, DONE=6;
     localparam [3:0] CLEAR=0, IDLE=1, WB_READ=2, WB_CAPTURE=3, WB_SEND=4, WB_RECV=5,
                      FILL_SEND=6, FILL_RECV=7, FINISH=8, UNC_SEND=9, UNC_RECV=10,
@@ -118,7 +131,7 @@ module lizard_dcache #(
     reg [TAG_BITS-1:0] victim_tag;
     reg [2:0] engine_slot;
     reg [135:0] engine_request;
-    reg scan_active;
+    reg scan_active, scan_way, active_way;
     reg [BEAT_BITS-1:0] beat;
     reg [63:0] victim_word, filled_word;
     reg [75:0] engine_reply;
@@ -131,7 +144,7 @@ module lizard_dcache #(
     wire [1:0] bus_status = memory_response[68:67];
     wire fill_write = state == FILL_RECV && returned && bus_status == 0;
     wire fill_install = fill_write && (&beat);
-    wire [BANK_BITS-1:0] engine_bank = active_index[BANK_BITS-1:0];
+    wire [BANK_ID_BITS-1:0] engine_bank = bank_of(active_index);
     wire [8:0] engine_row = {active_index[SET_BITS-1:BANK_BITS], beat};
 
     wire accepting = !reset && !fence_request && state != CLEAR && !writeback_fault;
@@ -154,17 +167,20 @@ module lizard_dcache #(
     reg ld_pick, st_pick, ld_probe, st_probe, ld_probe_replay;
     reg [2:0] ld_pick_id, st_pick_id, ld_probe_id, st_probe_id;
     reg [SET_BITS-1:0] ld_probe_index, st_probe_index;
-    reg [BANK_BITS-1:0] ld_probe_bank;
-    reg [TAG_BITS+1:0] ltag_q, stag_q;
+    reg [BANK_ID_BITS-1:0] ld_probe_bank;
+    wire [TAG_BITS+1:0] load_tag [0:WAYS-1];
+    wire [TAG_BITS+1:0] store_tag [0:WAYS-1];
     wire [TAG_BITS-1:0] ld_expected = request[ld_probe_id][67+ADDRESS_BITS-1:67+SET_BITS+LINE_BITS];
     wire [TAG_BITS-1:0] st_expected = request[st_probe_id][67+ADDRESS_BITS-1:67+SET_BITS+LINE_BITS];
-    wire ld_is_hit = !ld_probe_replay && ordinary[ld_probe_id] && ltag_q[TAG_BITS+1] &&
-                     ltag_q[TAG_BITS-1:0] == ld_expected;
-    wire st_is_hit = ordinary[st_probe_id] && stag_q[TAG_BITS+1] &&
-                     stag_q[TAG_BITS-1:0] == st_expected;
-    wire store_write = st_probe && st_is_hit && (!fill_write || stag_q[TAG_BITS]) &&
+    wire [WAYS-1:0] ld_hits, st_hits;
+    wire ld_hit_way = WAYS == 2 && ld_hits[WAYS-1];
+    wire st_hit_way = WAYS == 2 && st_hits[WAYS-1];
+    wire ld_is_hit = !ld_probe_replay && ordinary[ld_probe_id] && (|ld_hits);
+    wire st_is_hit = ordinary[st_probe_id] && (|st_hits);
+    wire st_dirty = store_tag[st_hit_way][TAG_BITS];
+    wire store_write = st_probe && st_is_hit && (!fill_write || st_dirty) &&
                        !(engine_locked && st_probe_index == active_index) &&
-                       !(fill_write && st_probe_index[BANK_BITS-1:0] == engine_bank);
+                       !(fill_write && bank_of(st_probe_index) == engine_bank);
     wire ld_stale = engine_locked && ld_probe_index == active_index;
     wire miss_l = ld_probe && !ld_probe_replay && !ld_is_hit && !ld_stale &&
                   !(store_write && st_probe_index == ld_probe_index);
@@ -175,11 +191,10 @@ module lizard_dcache #(
     wire start_engine = start_l || start_s;
     wire [2:0] start_id = start_l ? ld_probe_id : st_probe_id;
     wire [SET_BITS-1:0] start_index = start_l ? ld_probe_index : st_probe_index;
-    wire [TAG_BITS+1:0] start_tag = start_l ? ltag_q : stag_q;
 
     wire [SET_BITS-1:0] lp_index = req_index[ld_pick_id];
     wire [SET_BITS-1:0] sp_index = req_index[st_pick_id];
-    wire [BANK_BITS-1:0] lp_bank = lp_index[BANK_BITS-1:0];
+    wire [BANK_ID_BITS-1:0] lp_bank = bank_of(lp_index);
     wire [8:0] lp_row = {lp_index[SET_BITS-1:BANK_BITS], request[ld_pick_id][70 +: BEAT_BITS]};
     wire lp_cached = ordinary[ld_pick_id];
     wire sp_cached = ordinary[st_pick_id];
@@ -194,11 +209,11 @@ module lizard_dcache #(
                    !(engine_locked && lp_index == active_index) &&
                    !(start_engine && lp_index == start_index) &&
                    !(store_write && lp_index == st_probe_index &&
-                     (!stag_q[TAG_BITS] || request[ld_pick_id][70 +: BEAT_BITS] == request[st_probe_id][70 +: BEAT_BITS]));
+                     (!st_dirty || request[ld_pick_id][70 +: BEAT_BITS] == request[st_probe_id][70 +: BEAT_BITS]));
     wire sp_read = st_pick && sp_cached &&
                    !(engine_locked && sp_index == active_index) &&
                    !(start_engine && sp_index == start_index) &&
-                   !(store_write && !stag_q[TAG_BITS] && sp_index == st_probe_index);
+                   !(store_write && !st_dirty && sp_index == st_probe_index);
     wire lp_uncached = ld_pick && !lp_cached && address_valid[ld_pick_id] && idle && !start_engine;
     wire sp_uncached = st_pick && !sp_cached && address_valid[st_pick_id] && idle && !start_engine;
 
@@ -207,7 +222,7 @@ module lizard_dcache #(
     // comparison does not gate the BRAM request. Retry a probe whose
     // word may depend on a queued store or whose tag was updated.
     wire [SET_BITS-1:0] incoming_load_index = load_request[67+LINE_BITS +: SET_BITS];
-    wire [BANK_BITS-1:0] incoming_load_bank = incoming_load_index[BANK_BITS-1:0];
+    wire [BANK_ID_BITS-1:0] incoming_load_bank = bank_of(incoming_load_index);
     wire fast_load = !ld_pick && (|admit[3:0]) && !store_call &&
         cacheable(load_request) && !(|uncached_pending) &&
         !(victim_read && incoming_load_bank == engine_bank) &&
@@ -220,16 +235,43 @@ module lizard_dcache #(
             request[j][67+ADDRESS_BITS-1:70] == load_request[67+ADDRESS_BITS-1:70];
     end
     wire replay_fast_load = (|pending_store_overlap) ||
-        (store_write && !stag_q[TAG_BITS] && incoming_load_index == st_probe_index);
+        (store_write && !st_dirty && incoming_load_index == st_probe_index);
     wire [2:0] fast_load_id = {1'b0, admit[2] || admit[3], admit[1] || admit[3]};
     wire [2:0] fast_store_id = {1'b1, admit[6] || admit[7], admit[5] || admit[7]};
     wire [SET_BITS-1:0] load_array_index = fast_load ? load_request[67+LINE_BITS +: SET_BITS] : lp_index;
     wire [SET_BITS-1:0] st_tag_index = fast_store ? store_request[67+LINE_BITS +: SET_BITS] : sp_index;
-    wire [BANK_BITS-1:0] load_array_bank = load_array_index[BANK_BITS-1:0];
+    wire [BANK_ID_BITS-1:0] load_array_bank = bank_of(load_array_index);
     wire [8:0] load_array_row = fast_load ?
         {incoming_load_index[SET_BITS-1:BANK_BITS], load_request[70 +: BEAT_BITS]} : lp_row;
     wire load_array_read = fast_load || lp_read;
     wire store_tag_read = fast_store || sp_read;
+
+    wire load_victim, store_victim;
+    if (WAYS == 2) begin : replacement
+        // Prefer invalid ways. Alternate victims on fills to keep replacement
+        // updates off the hit path and avoid another metadata write port.
+        reg [SETS-1:0] next_way;
+        reg load_next, store_next;
+        always @(posedge clk) begin
+            if (load_array_read)
+                load_next <= next_way[load_array_index];
+            if (store_tag_read)
+                store_next <= next_way[st_tag_index];
+            if (state == CLEAR)
+                next_way[scan_index] <= 0;
+            else if (fill_install)
+                next_way[active_index] <= !active_way;
+        end
+        assign load_victim = load_tag[0][TAG_BITS+1] &&
+                             (!load_tag[1][TAG_BITS+1] || load_next);
+        assign store_victim = store_tag[0][TAG_BITS+1] &&
+                              (!store_tag[1][TAG_BITS+1] || store_next);
+    end else begin : direct_mapped
+        assign load_victim = 0;
+        assign store_victim = 0;
+    end
+    wire start_way = start_l ? load_victim : store_victim;
+    wire [TAG_BITS+1:0] start_tag = start_l ? load_tag[load_victim] : store_tag[store_victim];
 
     always_comb begin : select_requests
         for (integer i=0; i<8; i=i+1) begin
@@ -255,7 +297,7 @@ module lizard_dcache #(
                 end else if (i<4) begin
                     ld_eligible[i] = coverage[i] == (coverage[i] | req_mask[i]) ||
                         (!(|conflict[i]) && !(engine_locked && req_index[i] == active_index) &&
-                         !(victim_read && req_index[i][BANK_BITS-1:0] == engine_bank));
+                         !(victim_read && bank_of(req_index[i]) == engine_bank));
                 end else begin
                     st_eligible[i] = !(|conflict[i]) &&
                                      !(engine_locked && req_index[i] == active_index);
@@ -294,7 +336,7 @@ module lizard_dcache #(
     end
 
     wire scan_clean = scan_active && state == WB_RECV && returned && (&beat) && bus_status == 0;
-    wire meta_write = state == CLEAR || fill_write || (store_write && !stag_q[TAG_BITS]) || scan_clean;
+    wire meta_write = state == CLEAR || fill_write || (store_write && !st_dirty) || scan_clean;
     wire [SET_BITS-1:0] meta_index = (state == CLEAR || scan_clean) ? scan_index :
                                      fill_write ? active_index : st_probe_index;
     wire [TAG_BITS+1:0] meta_value = state == CLEAR ? 0 :
@@ -302,17 +344,36 @@ module lizard_dcache #(
                         fill_install ? {1'b1, engine_request[132],
                             engine_request[67+ADDRESS_BITS-1:67+SET_BITS+LINE_BITS]} :
                         fill_write ? 0 : {2'b11, st_expected};
-    (* ram_style = "block" *) reg [TAG_BITS+1:0] ltags [0:SETS-1];
-    (* ram_style = "block" *) reg [TAG_BITS+1:0] stags [0:SETS-1];
-    always @(posedge clk) begin
-        if (load_array_read || state == SCAN_READ)
-            ltag_q <= ltags[state == SCAN_READ ? scan_index : load_array_index];
-        if (store_tag_read)
-            stag_q <= stags[st_tag_index];
-        if (meta_write) begin
-            ltags[meta_index] <= meta_value;
-            stags[meta_index] <= meta_value;
+    wire meta_way = (fill_write || scan_clean) ? active_way : st_hit_way;
+    wire [TAG_BITS+1:0] scan_tag = load_tag[scan_way];
+    wire scan_dirty = &scan_tag[TAG_BITS+1:TAG_BITS];
+    wire scan_last = (&scan_index) && (WAYS == 1 || scan_way);
+    wire scan_advance = (state == SCAN_CHECK && !scan_dirty) || scan_clean;
+
+    wire [WAYS-1:0] inspect_hit;
+    for (genvar way=0; way<WAYS; way=way+1) begin : metadata
+        (* ram_style = "block" *) reg [TAG_BITS+1:0] ltags [0:SETS-1];
+        (* ram_style = "block" *) reg [TAG_BITS+1:0] stags [0:SETS-1];
+        reg [TAG_BITS+1:0] ltag_q, stag_q;
+        assign load_tag[way] = ltag_q;
+        assign store_tag[way] = stag_q;
+        assign ld_hits[way] = ltag_q[TAG_BITS+1] && ltag_q[TAG_BITS-1:0] == ld_expected;
+        assign st_hits[way] = stag_q[TAG_BITS+1] && stag_q[TAG_BITS-1:0] == st_expected;
+        always @(posedge clk) begin
+            if (load_array_read || state == SCAN_READ)
+                ltag_q <= ltags[state == SCAN_READ ? scan_index : load_array_index];
+            if (store_tag_read)
+                stag_q <= stags[st_tag_index];
+            if (meta_write && (state == CLEAR || meta_way == 1'(way))) begin
+                ltags[meta_index] <= meta_value;
+                stags[meta_index] <= meta_value;
+            end
         end
+`ifdef VERILATOR
+        wire [TAG_BITS+1:0] inspect_tag = ltags[inspect_address[LINE_BITS +: SET_BITS]];
+        assign inspect_hit[way] = inspect_tag[TAG_BITS+1] &&
+            inspect_tag[TAG_BITS-1:0] == inspect_address[ADDRESS_BITS-1:SET_BITS+LINE_BITS];
+`endif
     end
 
     wire fill_target = beat == engine_request[70 +: BEAT_BITS];
@@ -320,42 +381,44 @@ module lizard_dcache #(
     wire [63:0] fill_store_word = engine_request[63:0] << {engine_request[69:67], 3'b000};
     wire [63:0] fill_data = engine_request[132] && fill_target ?
         merge_bytes(memory_response[63:0], fill_store_word, fill_store_mask) : memory_response[63:0];
-    wire [BANK_BITS-1:0] sp_bank = st_probe_index[BANK_BITS-1:0];
+    wire [BANK_ID_BITS-1:0] sp_bank = bank_of(st_probe_index);
     wire [8:0] sp_row = {st_probe_index[SET_BITS-1:BANK_BITS], request[st_probe_id][70 +: BEAT_BITS]};
-    wire [63:0] array_q [0:BANKS-1];
+    wire [63:0] array_q [0:WAYS-1][0:BANKS-1];
+    wire [63:0] load_word = array_q[ld_hit_way][ld_probe_bank];
     // An uncontented hit may use the channel directly from the registered
     // array output. The buffered path holds the same payload under backpressure.
     assign hit_reply_live = ld_probe && ld_is_hit && !ld_stale &&
                             !buffered_reply_valid && !(|reply_eligible);
-    assign current_hit_reply = reply(request[ld_probe_id], 0, load_value(array_q[ld_probe_bank],
+    assign current_hit_reply = reply(request[ld_probe_id], 0, load_value(load_word,
                                     request[ld_probe_id][66:64], request[ld_probe_id][69:67]));
 `ifdef VERILATOR
-    wire [7:0] inspect_data [0:BANKS-1];
-    wire [BANK_BITS-1:0] inspect_bank = inspect_address[LINE_BITS +: BANK_BITS];
-    wire [SET_BITS-1:0] inspect_index = inspect_address[LINE_BITS +: SET_BITS];
-    wire [TAG_BITS+1:0] inspect_tag = ltags[inspect_index];
-    assign inspect_byte = {inspect_tag[TAG_BITS+1] &&
-                           inspect_tag[TAG_BITS-1:0] == inspect_address[ADDRESS_BITS-1:SET_BITS+LINE_BITS],
-                           inspect_data[inspect_bank]};
+    wire [7:0] inspect_data [0:WAYS-1][0:BANKS-1];
+    wire [BANK_ID_BITS-1:0] inspect_bank = bank_of(inspect_address[LINE_BITS +: SET_BITS]);
+    wire inspect_way = WAYS == 2 && inspect_hit[WAYS-1];
+    assign inspect_byte = {|inspect_hit, inspect_data[inspect_way][inspect_bank]};
 `endif
 
-    for (genvar bank=0; bank<BANKS; bank=bank+1) begin : data_bank
-        wire read_victim = victim_read && engine_bank == BANK_BITS'(bank);
-        wire read_load = load_array_read && load_array_bank == BANK_BITS'(bank);
-        wire write_fill = fill_write && engine_bank == BANK_BITS'(bank);
-        wire write_store = store_write && sp_bank == BANK_BITS'(bank);
-        wire [8:0] read_row = read_victim ? engine_row : load_array_row;
-        wire [8:0] write_row = write_fill ? engine_row : sp_row;
-        wire [63:0] write_data = write_fill ? fill_data : store_word[st_probe_id];
-        wire [7:0] write_mask = write_fill ? 8'hff : (write_store ? req_mask[st_probe_id] : 8'b0);
-        lizard_data_bank ram (
-            .clk(clk), .read_en(read_victim || read_load), .read_row(read_row), .read_data(array_q[bank]),
-            .write_en(write_mask), .write_row(write_row), .write_data(write_data)
+    for (genvar way=0; way<WAYS; way=way+1) begin : data_way
+        for (genvar bank=0; bank<BANKS; bank=bank+1) begin : data_bank
+            wire read_victim = victim_read && engine_bank == BANK_ID_BITS'(bank);
+            wire read_load = load_array_read && load_array_bank == BANK_ID_BITS'(bank);
+            wire write_fill = fill_write && engine_bank == BANK_ID_BITS'(bank);
+            wire write_store = store_write && sp_bank == BANK_ID_BITS'(bank);
+            wire [8:0] read_row = read_victim ? engine_row : load_array_row;
+            wire [8:0] write_row = write_fill ? engine_row : sp_row;
+            wire [63:0] write_data = write_fill ? fill_data : store_word[st_probe_id];
+            wire [7:0] write_mask = write_fill && active_way == 1'(way) ? 8'hff :
+                write_store && st_hit_way == 1'(way) ? req_mask[st_probe_id] : 8'b0;
+            lizard_data_bank ram (
+                .clk(clk), .read_en((read_victim && active_way == 1'(way)) || read_load),
+                .read_row(read_row), .read_data(array_q[way][bank]),
+                .write_en(write_mask), .write_row(write_row), .write_data(write_data)
 `ifdef VERILATOR
-            , .inspect_address({inspect_address[SET_BITS+LINE_BITS-1:BANK_BITS+LINE_BITS], inspect_address[LINE_BITS-1:0]}),
-            .inspect_byte(inspect_data[bank])
+                , .inspect_address({inspect_address[SET_BITS+LINE_BITS-1:BANK_BITS+LINE_BITS], inspect_address[LINE_BITS-1:0]}),
+                .inspect_byte(inspect_data[way][bank])
 `endif
-        );
+            );
+        end
     end
 
     for (genvar i=0; i<8; i=i+1) begin : queue_slot
@@ -415,7 +478,7 @@ module lizard_dcache #(
                             phase[i] <= BACKGROUND;
                         end else if (i<4 && ld_is_hit && !ld_stale) begin
                             phase[i] <= DONE;
-                            completion[i] <= reply(request[i], 0, load_value(array_q[ld_probe_bank],
+                            completion[i] <= reply(request[i], 0, load_value(load_word,
                                 request[i][66:64], request[i][69:67]));
                         end else if (i>=4 && store_write) begin
                             phase[i] <= DONE;
@@ -500,9 +563,17 @@ module lizard_dcache #(
             state <= CLEAR;
             scan_index <= 0;
             scan_active <= 0;
+            scan_way <= 0;
+            active_way <= 0;
             beat <= 0;
             writeback_fault <= 0;
         end else begin
+            if (scan_advance) begin
+                if (WAYS == 2)
+                    scan_way <= !scan_way;
+                if (WAYS == 1 || scan_way)
+                    scan_index <= scan_index + 1'b1;
+            end
             case (state)
                 CLEAR: begin
                     scan_index <= scan_index + 1'b1;
@@ -512,6 +583,7 @@ module lizard_dcache #(
                     engine_slot <= start_id;
                     engine_request <= request[start_id];
                     active_index <= start_index;
+                    active_way <= start_way;
                     victim_tag <= start_tag[TAG_BITS-1:0];
                     beat <= 0;
                     if (!ordinary[start_id])
@@ -523,11 +595,12 @@ module lizard_dcache #(
                 end else if (fence_request && !(|occupied)) begin
                     scan_active <= 1;
                     scan_index <= 0;
+                    scan_way <= 0;
                     state <= SCAN_READ;
                 end
                 WB_READ: state <= WB_CAPTURE;
                 WB_CAPTURE: begin
-                    victim_word <= array_q[engine_bank];
+                    victim_word <= array_q[active_way][engine_bank];
                     state <= WB_SEND;
                 end
                 WB_SEND: if (memory_call) state <= WB_RECV;
@@ -539,8 +612,7 @@ module lizard_dcache #(
                         beat <= beat + 1'b1;
                         state <= WB_READ;
                     end else if (scan_active) begin
-                        scan_index <= scan_index + 1'b1;
-                        state <= (&scan_index) ? SCAN_DONE : SCAN_READ;
+                        state <= scan_last ? SCAN_DONE : SCAN_READ;
                     end else begin
                         beat <= 0;
                         state <= FILL_SEND;
@@ -571,15 +643,14 @@ module lizard_dcache #(
                 end
                 FINISH: state <= IDLE;
                 SCAN_READ: state <= SCAN_CHECK;
-                SCAN_CHECK: if (&ltag_q[TAG_BITS+1:TAG_BITS]) begin
-                    victim_tag <= ltag_q[TAG_BITS-1:0];
+                SCAN_CHECK: if (scan_dirty) begin
+                    victim_tag <= scan_tag[TAG_BITS-1:0];
                     active_index <= scan_index;
+                    active_way <= scan_way;
                     beat <= 0;
                     state <= WB_READ;
-                end else begin
-                    scan_index <= scan_index + 1'b1;
-                    state <= (&scan_index) ? SCAN_DONE : SCAN_READ;
-                end
+                end else
+                    state <= scan_last ? SCAN_DONE : SCAN_READ;
                 SCAN_DONE: if (!fence_request) begin
                     scan_active <= 0;
                     state <= IDLE;

@@ -102,6 +102,7 @@ module cache_test;
     endtask
 
     localparam [63:0] A=64'h1020, B=64'h1220, C=64'h1040, D=64'h9020, U=64'h10e0;
+    localparam [63:0] E=A+64'h4000;
     int before_forward;
     reg [75:0] saved_reply;
     initial begin
@@ -157,6 +158,23 @@ module cache_test;
         drain();
         assert(forwarded == before_forward) else $fatal(1, "unexpected partial forwarding");
 
+        if (dut.WAYS == 2) begin
+            // A and E share a set. Both must bypass in the response cycle.
+            issue(1, 0, req(0,E,0,0,0), 0);
+            take(0,0,backing[E>>3]);
+            drain();
+            issue(1, 0, req(0,A,2,0,2), 0);
+            assert(dut.hit_reply_live && !dut.ld_hit_way && response[63:0] == 64'h5914)
+                else $fatal(1, "way 0 hit added latency or selected the wrong data");
+            take(0,2,64'h5914);
+            drain();
+            issue(1, 0, req(0,E,0,0,3), 0);
+            assert(dut.hit_reply_live && dut.ld_hit_way && response[63:0] == backing[E>>3])
+                else $fatal(1, "way 1 hit added latency or selected the wrong data");
+            take(0,3,backing[E>>3]);
+            drain();
+        end
+
         // Hold the first dirty-victim write response until a store probe
         // lines up with the next victim read in the same bank.
         hold_memory = 1;
@@ -210,13 +228,25 @@ module cache_test;
         drain();
         assert(fast_hazard != 0) else $fatal(1, "no store-hazard replay");
 
+        if (dut.WAYS == 2) begin
+            // D and A now occupy both ways at the same index.
+            issue(0, 1, 0, req(1,D,0,64'hdeed,0));
+            take(1,0,0);
+            drain();
+            issue(0, 1, 0, req(1,A,0,64'hfeed,0));
+            take(1,0,0);
+            drain();
+        end
         @(negedge clk);
         fence_request=1;
         wait(fence_done);
         @(negedge clk);
         assert(backing[B>>3] == 64'h4243444546474849);
+        if (dut.WAYS == 2)
+            assert(backing[A>>3] == 64'hfeed && backing[D>>3] == 64'hdeed)
+                else $fatal(1, "fence did not write back both dirty ways");
         fence_request=0;
-        $display("PASS: forwarding, dependency wait, same-bank port overlap, held replies, fence");
+        $display("PASS: forwarding, dependency wait, same-bank port overlap, held replies, fence (%0d ways)", dut.WAYS);
         $finish;
     end
     initial begin

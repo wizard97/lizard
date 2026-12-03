@@ -81,7 +81,7 @@ def configure_board(efinity):
     design.save()
 
 
-def stage_core(proc, out_dir, icache_ways, icache_line_bits, line_transfers):
+def stage_core(proc, out_dir, icache_ways, icache_line_bits, line_transfers, dcache_ways=1):
     """Prepare the generated core and caches for Efinity mapping."""
     source_dir = Path(__file__).resolve().parent
     sources = CORE_SOURCES + ("lizard_line_port.sv",) if line_transfers else CORE_SOURCES
@@ -107,6 +107,8 @@ def stage_core(proc, out_dir, icache_ways, icache_line_bits, line_transfers):
             config = "`define LIZARD_EFX_BANKS\n"
             if line_transfers:
                 config += "`define LIZARD_DCACHE_LINE_BITS 6\n"
+            if dcache_ways != 1:
+                config += f"`define LIZARD_DCACHE_WAYS {dcache_ways}\n"
             (out_dir / name).write_text(config + (source_dir / name).read_text())
         elif name == "lizard_line_port.sv":
             shutil.copyfile(source_dir.parent / "common" / name, out_dir / name)

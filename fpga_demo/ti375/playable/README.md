@@ -1,8 +1,10 @@
 # Playable Doom on the Efinix Ti375 C529
 
-This build runs the single-issue RV64 Lizard core and the 32 KiB I-cache
-and D-cache at **160 MHz**. It uses the board's hard LPDDR4x controller
-with 64-byte memory transfers and the Efinix ADV7511 HDMI daughter card
+This build runs the single-issue RV64 Lizard core, a 32 KiB four-way
+I-cache, and a 32 KiB two-way D-cache at **160 MHz**. Both D-cache ways
+are read in parallel for one-cycle load hits when the reply port is free.
+It uses the board's hard LPDDR4x controller with 64-byte memory transfers
+and the Efinix ADV7511 HDMI daughter card
 on **P1 (QSE1)**. The guest starts the shareware episode at E1M1. The
 framebuffer is double buffered and scales the 320×200 game image to
 640×400 in a 1280×720, 60 Hz signal. An FT4232H USB UART accepts the game
@@ -38,13 +40,17 @@ out="$demo/build"
 make -C "$demo" bitstream BUILD="$out" DOOM_SRC="$DOOM_SRC" WAD="$WAD"
 ```
 
-The Makefile generates the same Lizard RTL as the baseline Ti375 timing
-harness and builds the existing RV64 guest with memory-mapped framebuffer
-writes. The build checks the 6.25 ns core clock and 74.25 MHz HDMI pixel
-clock for setup and hold before exporting the JTAG image. Build outputs
-include `$out/efinity/outflow/ti375_doom_p1.bit`, its timing report, the
-payload manifest, and `$out/guest/game.bin`. Select a different placement
-seed with `SEED=7` or `SEED=13` and a separate `BUILD` directory.
+The Makefile generates the same Lizard core RTL as the baseline Ti375
+timing harness and builds the RV64 guest with memory-mapped framebuffer
+writes. The two-way build defaults to seed 13 and a 6.173 ns routing
+constraint for the core. The PLL programs the core and AXI port at
+160 MHz. Both the core and 74.25 MHz HDMI pixel clock must pass setup
+and hold checks before the build exports the JTAG image.
+
+Build outputs include `$out/efinity/outflow/ti375_doom_p1.bit`, its
+timing report, the payload manifest, and `$out/guest/game.bin`. Use a
+separate `BUILD` directory for experiments. Set `DCACHE_WAYS=1` to
+build the direct-mapped cache or set `SEED` to choose a placement seed.
 The build retries once if the Efinity router reports a segmentation fault.
 
 To simulate the guest from boot through rendered frames and movement,
@@ -102,15 +108,18 @@ use doors and switches, and Esc or Enter for the menu.
 
 ## Qualified 160 MHz build
 
-| Route seed | Routed core Fmax | Setup slack | Hold slack |
-| ---: | ---: | ---: | ---: |
-| 7 | 161.55 MHz | +0.060 ns | +0.012 ns |
-| 13 | 161.63 MHz | +0.063 ns | +0.012 ns |
-| 23 | 161.71 MHz | +0.066 ns | +0.012 ns |
+| D-cache | Route seed | Routed core Fmax | Setup slack at 160 MHz | Hold slack |
+| --- | ---: | ---: | ---: | ---: |
+| Two-way | 13 | 162.39 MHz | +0.092 ns | +0.012 ns |
+| Direct-mapped reference | 23 | 161.71 MHz | +0.066 ns | +0.012 ns |
 
-The seed-23 image uses **88,910 XLRs (24.50%)**, **206 block RAMs
-(7.66%)**, and **23 DSPs (1.71%)**. Hardware validation covered JTAG,
-LPDDR readback, and E1M1 displayed on the P1 HDMI output.
+The two-way image uses **90,858 XLRs (25.04%)**, **208 block RAMs
+(7.74%)**, and **23 DSPs (1.71%)**. In the 28-workload RTL simulation
+suite with DDR modeled at 160 MHz, the two-way cache gave a **1.56%**
+geometric mean speedup. The timed Doom replay moved from **0.717 to
+0.775 IPC** and from **95.42 to 103.16 projected FPS**. The playable
+guest passed rendering and movement simulation. The direct-mapped
+reference also ran E1M1 on the physical board's P1 HDMI output.
 
 The hard DDR pin map, controller settings, and DDR interface timing
 constraints are adapted from the MIT-licensed
