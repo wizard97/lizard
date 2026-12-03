@@ -1,0 +1,41 @@
+P1 pin,Signal,Ti375 pad,Package pin,Bank,Direction at FPGA,Voltage,Connection
+1,3V3,,,,Supply to card,3.3 V,
+2,hdmi_data[9],GPIOT_P_33_CLK16_P,B21,2C,output,1.8 V,Direct
+3,5V,,,,Supply to card,5 V,
+4,hdmi_clk,GPIOT_N_33_CLK16_N,A21,2C,output,1.8 V,Direct
+5,GND,,,,Ground,0 V,
+6,GND,,,,Ground,0 V,
+7,hdmi_data[8],GPIOT_P_27,C22,2C,output,1.8 V,Direct
+8,hdmi_data[10],GPIOT_P_29,E21,2C,output,1.8 V,Direct
+9,hdmi_data[7],GPIOT_N_27,B22,2C,output,1.8 V,Direct
+10,hdmi_data[11],GPIOT_N_29,D21,2C,output,1.8 V,Direct
+11,GND,,,,Ground,0 V,
+12,GND,,,,Ground,0 V,
+13,hdmi_data[6],GPIOT_P_26,B23,2C,output,1.8 V,Direct
+14,hdmi_data[12],GPIOT_P_35_CLK18_P,F21,2C,output,1.8 V,Direct
+15,hdmi_data[5],GPIOT_N_26,A22,2C,output,1.8 V,Direct
+16,hdmi_data[13],GPIOT_N_35_CLK18_N,F22,2C,output,1.8 V,Direct
+17,GND,,,,Ground,0 V,
+18,GND,,,,Ground,0 V,
+19,hdmi_data[4],GPIOT_P_25,D22,2C,output,1.8 V,Direct
+20,hdmi_data[14],GPIOT_P_28,G21,2C,output,1.8 V,Direct
+21,hdmi_data[3],GPIOT_N_25,D23,2C,output,1.8 V,Direct
+22,hdmi_data[15],GPIOT_N_28,G22,2C,output,1.8 V,Direct
+23,GND,,,,Ground,0 V,
+24,GND,,,,Ground,0 V,
+25,hdmi_data[2],GPIOT_P_23_PLLIN0,F23,2C,output,1.8 V,Direct
+26,hdmi_sda,GPIOT_P_34_CLK17_P,H20,2C,open drain,1.8 V,Direct
+27,hdmi_data[1],GPIOT_N_23,E23,2C,output,1.8 V,Direct
+28,hdmi_scl,GPIOT_N_34_CLK17_N,G20,2C,open drain,1.8 V,Direct
+29,GND,,,,Ground,0 V,
+30,GND,,,,Ground,0 V,
+31,hdmi_data[0],GPIOT_P_24_EXTFB,H22,2C,output,1.8 V,Direct
+32,NC,GPIOT_P_21,,2B,Unused,1.8 V,Through level translator
+33,hdmi_de,GPIOT_N_24,H23,2C,output,1.8 V,Direct
+34,INT,GPIOT_N_21,,2B,Unused,1.8 V,Through level translator
+35,GND,,,,Ground,0 V,
+36,GND,,,,Ground,0 V,
+37,hdmi_hsync,GPIOT_P_20,L19,2B,output,1.8 V,Through level translator
+38,SPDIF_CLK,GPIOT_P_22,,2B,Unused,1.8 V,Through level translator
+39,hdmi_vsync,GPIOT_N_20,M19,2B,output,1.8 V,Through level translator
+40,SPDIF,GPIOT_N_22,,2B,Unused,1.8 V,Through level translator

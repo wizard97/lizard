@@ -1,5 +1,8 @@
 # Lizard on the Efinix Ti375
 
+For the 160 MHz hardware demo with LPDDR4x, P1 HDMI, and USB controls,
+see [Playable Doom on the Ti375](playable/README.md).
+
 This single-clock core-and-cache timing harness targets the Ti375C529
 development kit and C4 timing model. Its backing-memory ports terminate
 at registered stimulus and monitor interfaces. The programming image
