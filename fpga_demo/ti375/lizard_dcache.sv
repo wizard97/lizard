@@ -316,19 +316,23 @@ module lizard_dcache #(
 
     wire load_victim, store_victim;
     if (WAYS == 2) begin : replacement
-        // Prefer invalid ways. Alternate victims on fills to keep replacement
-        // updates off the hit path and avoid another metadata write port.
-        reg [SETS-1:0] next_way;
+        // Read victim selection beside the tag RAMs. Mirror the write so
+        // simultaneous load and store probes retain independent read ports.
+        (* ram_style = "block" *) reg next_load_way [0:SETS-1];
+        (* ram_style = "block" *) reg next_store_way [0:SETS-1];
         reg load_next, store_next;
+        wire update_victim = state == CLEAR || fill_install;
+        wire [SET_BITS-1:0] update_index = state == CLEAR ? scan_index : active_index;
+        wire next_victim = state != CLEAR && !active_way;
         always @(posedge clk) begin
             if (load_array_read)
-                load_next <= next_way[load_array_index];
+                load_next <= next_load_way[load_array_index];
             if (store_tag_read)
-                store_next <= next_way[st_tag_index];
-            if (state == CLEAR)
-                next_way[scan_index] <= 0;
-            else if (fill_install)
-                next_way[active_index] <= !active_way;
+                store_next <= next_store_way[st_tag_index];
+            if (update_victim) begin
+                next_load_way[update_index] <= next_victim;
+                next_store_way[update_index] <= next_victim;
+            end
         end
         assign load_victim = load_tag[0][TAG_BITS+1] &&
                              (!load_tag[1][TAG_BITS+1] || load_next);

@@ -31,17 +31,22 @@ CACHE_CPP_FLAGS += -DCACHE_SECOND_MISS
 endif
 MAP_THREADS ?= $(if $(filter 2,$(DCACHE_WAYS)),4,6)
 ifeq ($(DCACHE_WAYS),2)
-DIRECTION_PREDICTOR ?= gshare
+DIRECTION_PREDICTOR ?= hashed-perceptron
 PERCEPTRON_INDEX_BITS ?= 7
 PERCEPTRON_WEIGHT_BITS ?= 7
 PERCEPTRON_HISTORIES ?= 0,4,12,24
 PERCEPTRON_THRESHOLD ?= 16
 PREDICTOR_ARGS = --direction-predictor $(DIRECTION_PREDICTOR)
 ifeq ($(DIRECTION_PREDICTOR),hashed-perceptron)
+SEED ?= 23
+ROUTE_THREADS ?= 4
 PREDICTOR_ARGS += --perceptron-index-bits $(PERCEPTRON_INDEX_BITS) \
                   --perceptron-weight-bits $(PERCEPTRON_WEIGHT_BITS) \
                   --perceptron-histories $(PERCEPTRON_HISTORIES) \
                   --perceptron-threshold $(PERCEPTRON_THRESHOLD)
+else ifeq ($(DIRECTION_PREDICTOR),gshare)
+SEED ?= 13
+ROUTE_THREADS ?= 4
 endif
 CPU_ARGS ?= --predictor gshare-precompute --fast-btb-bits 7 --late-btb-bits 8 \
             --direction-bits 12 --history-bits 12 --history-capture-bits 5 \
@@ -87,12 +92,12 @@ sim: guest rtl
 
 cache-check:
 	mkdir -p "$(OUT)"
-	$(VERILATOR) --binary --timing --assert -j $(JOBS) \
+	env -u PYTHONHOME -u PYTHONPATH $(VERILATOR) --binary --timing --assert -j $(JOBS) \
 		-DLIZARD_DCACHE_WB_QUEUE -DLIZARD_DCACHE_MISS_SLOT \
 		--Mdir "$(OUT)/axi-overlap" --top-module axi_overlap_test \
 		ti375_axi_line.sv tests/axi-overlap-test.sv
 	"$(OUT)/axi-overlap/Vaxi_overlap_test"
-	$(VERILATOR) --binary --timing --assert -j $(JOBS) -Wno-fatal \
+	env -u PYTHONHOME -u PYTHONPATH $(VERILATOR) --binary --timing --assert -j $(JOBS) -Wno-fatal \
 		-DLIZARD_DCACHE_LINE_BITS=6 -DLIZARD_DCACHE_STREAM -DLIZARD_DCACHE_WB_QUEUE \
 		-DLIZARD_DCACHE_MISS_SLOT \
 		--Mdir "$(OUT)/dcache-overlap" --top-module dcache_overlap_test \

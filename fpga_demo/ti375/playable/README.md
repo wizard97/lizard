@@ -40,15 +40,19 @@ out="$demo/build"
 make -C "$demo" bitstream BUILD="$out" DOOM_SRC="$DOOM_SRC" WAD="$WAD"
 ```
 
-The two-way build uses a 128-entry XOR-indexed fast BTB, a 256-entry
-late indirect target table, 4,096 two-bit gshare counters with 12 bits
-of history, and a four-entry RAS with BRAM checkpoints. It defaults to
-seed 59 and a 6.061 ns routing constraint. The PLL runs the core and AXI
-port at 160 MHz. The core gives the oldest ready memory queue slot
-priority and can retire two instructions when they free at most one
-physical register. If the routed image misses the tighter constraint,
-Efinity rechecks setup and hold at the board clock before exporting the
-JTAG image. This check includes the 74.25 MHz HDMI timing relationships.
+The two-way build pairs a 128-entry XOR-indexed fast BTB and a 256-entry
+late indirect target table with a hashed perceptron for late direction
+prediction. It uses four 128-entry BRAM banks of signed seven-bit weights,
+history lengths 0, 4, 12, and 24, and a training threshold of 16. The
+four-entry RAS uses BRAM checkpoints. The core gives the oldest ready
+memory queue slot priority and can retire two instructions when they
+free at most one physical register.
+
+The build defaults to seed 23, four route threads, and a 6.061 ns routing
+constraint. The PLL runs the core and AXI port at 160 MHz. If the routed
+image misses the tighter constraint, Efinity rechecks setup and hold at
+the board clock before exporting the JTAG image. This check includes
+the 74.25 MHz HDMI timing relationships.
 
 Build outputs include `$out/efinity/outflow/ti375_doom_p1.bit`, its
 timing report, the payload manifest, and `$out/guest/game.bin`. Use a
@@ -79,18 +83,12 @@ and to check the 720p raster and framebuffer page flip, use Verilator 5.
 make -C "$demo" sim BUILD="$out" DOOM_SRC="$DOOM_SRC" WAD="$WAD"
 ```
 
-For predictor experiments, set `DIRECTION_PREDICTOR=hashed-perceptron`.
-This selects four 128-entry BRAM-backed banks of signed seven-bit weights,
-history lengths 0, 4, 12, and 24, and a training threshold of 16.
+Set `DIRECTION_PREDICTOR=gshare` for the 4,096-counter, 12-bit history
+direction predictor. This uses seed 13 and four route threads by default.
 The `PERCEPTRON_INDEX_BITS`, `PERCEPTRON_WEIGHT_BITS`,
-`PERCEPTRON_HISTORIES`, and `PERCEPTRON_THRESHOLD` variables override
-those settings. Use a separate build directory and qualify timing
+`PERCEPTRON_HISTORIES`, and `PERCEPTRON_THRESHOLD` variables tune the
+hashed perceptron. Use a separate build directory and qualify timing
 for the selected configuration.
-
-The seed-59 build reached 161.031 MHz with 0.040 ns setup and
-0.012 ns hold slack at 160 MHz. It used 82,768 XLRs, 208 BRAMs and
-23 DSPs. The modeled Doom replay reached 0.824 IPC and 109.71 FPS at
-160 MHz. RV64 Dhrystone reached 0.953 IPC.
 
 ## Load and play
 
@@ -140,20 +138,22 @@ use doors and switches, and Esc or Enter for the menu.
 
 ## Qualified 160 MHz build
 
-| D-cache | Route seed | Routed core Fmax | Setup slack at 160 MHz | Hold slack |
-| --- | ---: | ---: | ---: | ---: |
-| Two-way, tuned predictor | 59 | 164.231 MHz | +0.161 ns | +0.012 ns |
-| Two-way, previous predictor | 13 | 162.390 MHz | +0.092 ns | +0.012 ns |
-| Direct-mapped reference | 23 | 161.71 MHz | +0.066 ns | +0.012 ns |
+| Configuration | Routed core Fmax | Setup slack at 160 MHz | Hold slack at 160 MHz | XLRs | BRAMs | DSPs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hashed perceptron, BRAM victim metadata, seed 23 | 164.989 MHz | +0.189 ns | +0.008 ns | 83,301 | 216 | 23 |
+| Gshare, BRAM victim metadata, seed 13 | 160.026 MHz | +0.001 ns | +0.012 ns | 83,285 | 210 | 23 |
+| Previous gshare release, seed 59 | 161.031 MHz | +0.040 ns | +0.012 ns | 82,768 | 208 | 23 |
 
-The tuned two-way image uses **80,196 XLRs (22.10%)**, **208 block RAMs
-(7.74%)**, and **23 DSPs (1.71%)**. It saves 10,662 XLRs versus the
-previous two-way build. In the 28-workload RTL suite at 160 MHz modeled
-DDR timing, geometric mean IPC rose from **0.8144 to 0.8354** and overall
-branch prediction accuracy at execution rose from **89.87% to 93.37%**.
-The timed Doom replay remained at **0.775 IPC and 103.16 projected FPS**.
-The playable guest passed rendering and movement simulation. The
-direct-mapped reference ran E1M1 on the board's P1 HDMI output.
+The victim metadata uses two mirrored BRAMs so both tag lookup ports can
+read their set's replacement bit in parallel with the cache tags. Fills
+update both copies. The cache keeps the same replacement policy and hit
+latency.
+
+In the 28-workload RTL suite with DDR timing modeled at 160 MHz, the new
+build reached 0.868 geometric mean IPC, up from 0.856. The Doom replay
+reached 0.826 IPC and 110.05 projected FPS at the 160 MHz board clock.
+RV64 Dhrystone reached 0.953 IPC. The full guest boot, movement and
+720p60 scanout tests passed in simulation.
 
 The hard DDR pin map, controller settings, and DDR interface timing
 constraints are adapted from the MIT-licensed
