@@ -102,6 +102,9 @@ module lizard_cached #(
     wire data_call, data_ready, data_response_call, data_response_ready;
     wire [135:0] data_request;
     wire [75:0] data_response;
+`ifdef LIZARD_SPLIT_DATA_PORTS
+    wire store_ack_call, store_ack_ready;
+`endif
     wire fence_request, fence_done;
     wire cache_request_call, cache_request_ready, cache_fence_request;
     wire cache_response_call, cache_response_ready;
@@ -128,6 +131,12 @@ module lizard_cached #(
 `ifdef LIZARD_DUAL_RETIRE
         .enable_dual_retire(1'b1),
 `endif
+`ifdef LIZARD_SPLIT_DATA_PORTS
+        .mb_send_load_call(split_load_call), .mb_send_load_msg(split_load_request),
+        .mb_send_load_rdy(real_load_ready),
+        .mb_send_store_call(split_store_call), .mb_send_store_msg(split_store_request),
+        .mb_send_store_rdy(real_store_ready),
+`else
         .split_data_enable(1'b1),
         .split_load_ready(real_load_ready),
         .split_store_ready(real_store_ready),
@@ -135,6 +144,7 @@ module lizard_cached #(
         .split_store_call(split_store_call),
         .split_load_request(split_load_request),
         .split_store_request(split_store_request),
+`endif
         .oracle_enable(oracle_enable),
         .oracle_target(oracle_target),
         .oracle_pc(oracle_pc),
@@ -150,8 +160,14 @@ module lizard_cached #(
         .db_send_call(db_send_call), .db_send_msg(db_send_msg), .db_send_rdy(db_send_rdy),
         .mb_send_0_call(fetch_call), .mb_send_0_msg(fetch_request), .mb_send_0_rdy(fetch_ready),
         .mb_recv_0_call(fetch_response_call), .mb_recv_0_msg(fetch_response), .mb_recv_0_rdy(fetch_response_ready),
+`ifdef LIZARD_SPLIT_DATA_PORTS
+        .mb_recv_load_call(data_response_call), .mb_recv_load_msg(data_response),
+        .mb_recv_load_rdy(data_response_ready),
+        .mb_recv_store_call(store_ack_call), .mb_recv_store_rdy(store_ack_ready),
+`else
         .mb_send_1_call(data_call), .mb_send_1_msg(data_request), .mb_send_1_rdy(data_ready),
         .mb_recv_1_call(data_response_call), .mb_recv_1_msg(data_response), .mb_recv_1_rdy(data_response_ready),
+`endif
         .instruction_invalidate(invalidate), .retired(retired),
         .data_fence_request(fence_request), .data_fence_done(fence_done), .core_turnover(core_turnover)
 `ifdef VERILATOR
@@ -181,7 +197,13 @@ module lizard_cached #(
     assign cache_request_ready = 1'b1;
     assign cache_request = split_load_call ? split_load_request : split_store_request;
     assign cache_fence_request = fence_request;
+`ifdef LIZARD_SPLIT_DATA_PORTS
+    assign data_call = cache_request_call;
+    assign data_request = cache_request;
+    assign data_ready = split_load_call ? real_load_ready : real_store_ready;
+`else
     assign data_ready = real_store_ready;
+`endif
     assign cache_response_call = data_response_call;
     assign cache_response_ready = data_response_ready;
     assign cache_response = data_response;
@@ -197,6 +219,9 @@ module lizard_cached #(
         .load_call(split_load_call), .load_ready(real_load_ready), .load_request(split_load_request),
         .store_call(split_store_call), .store_ready(real_store_ready), .store_request(split_store_request),
         .response_call(data_response_call), .response_ready(data_response_ready), .response(data_response),
+`ifdef LIZARD_SPLIT_DATA_PORTS
+        .store_ack_call(store_ack_call), .store_ack_ready(store_ack_ready),
+`endif
         .memory_call(mb_send_1_call), .memory_ready(mb_send_1_rdy), .memory_request(mb_send_1_msg),
         .memory_response_call(mb_recv_1_call), .memory_response_ready(mb_recv_1_rdy),
         .memory_response(mb_recv_1_msg), .cache_hit(data_hit), .cache_miss(data_miss),

@@ -5,6 +5,10 @@ module dcache_overlap_test;
     reg [135:0] load_request=0, store_request=0;
     wire fence_done, load_ready, store_ready, response_ready;
     wire [75:0] response;
+`ifdef LIZARD_SPLIT_DATA_PORTS
+    reg store_ack_call=0;
+    wire store_ack_ready;
+`endif
     wire memory_call, memory_response_call, writeback_fault;
     wire [135:0] memory_request;
     wire line_write_valid, line_read_valid;
@@ -35,7 +39,11 @@ module dcache_overlap_test;
         .writeback_fault, .hit_under_refill(), .hit_under_writeback(),
         .line_write_valid, .line_write_ready, .line_write_done, .line_write_failed(1'b0),
         .line_write_address, .line_write_data, .line_read_valid, .line_read_ready, .line_read_done,
-        .line_read_failed(1'b0), .line_read_address, .line_read_data, .inspect_address(23'b0), .inspect_byte());
+        .line_read_failed(1'b0), .line_read_address, .line_read_data, .inspect_address(23'b0), .inspect_byte()
+`ifdef LIZARD_SPLIT_DATA_PORTS
+        , .store_ack_call, .store_ack_ready
+`endif
+    );
 
     always @(posedge clk) if (!reset) begin
         line_write_done <= 0;
@@ -103,6 +111,15 @@ module dcache_overlap_test;
 
     task automatic take(input bit store, input [63:0] data, input bit tag=0);
         @(negedge clk);
+`ifdef LIZARD_SPLIT_DATA_PORTS
+        if (store) begin
+            while (!store_ack_ready) @(negedge clk);
+            store_ack_call=1;
+            @(negedge clk);
+            store_ack_call=0;
+            return;
+        end
+`endif
         while (!response_ready) @(negedge clk);
         assert (response[68:67]==0 && response[72]==store && response[63:0]==data &&
                 (store || response[71]==tag))
@@ -125,6 +142,31 @@ module dcache_overlap_test;
         send(1,B,64'h2222);
         take(1,0);
         wait ((|dut.occupied)==0 && dut.idle);
+`ifdef LIZARD_SPLIT_DATA_PORTS
+        @(negedge clk);
+        assert (load_ready && store_ready);
+        store_request = {3'b0, 1'b1, 1'b0, A, 3'b0, 64'h1111};
+        load_request = {3'b0, 1'b0, 1'b1, B, 3'b0, 64'b0};
+        store_call=1;
+        load_call=1;
+        @(negedge clk);
+        store_call=0;
+        load_call=0;
+        while (!store_ack_ready || !response_ready) @(negedge clk);
+        repeat (3) begin
+            @(negedge clk);
+            assert (store_ack_ready && response_ready);
+            assert (!response[72] && response[71] && response[63:0]==64'h2222);
+        end
+        store_ack_call=1;
+        response_call=1;
+        @(negedge clk);
+        store_ack_call=0;
+        response_call=0;
+        assert (!store_ack_ready && !response_ready);
+        wait ((|dut.occupied)==0 && dut.idle);
+        $display("PASS independent load reply and store acknowledgment");
+`endif
         hold_write=1;
         send(0,C,0);
         wait (write_busy);

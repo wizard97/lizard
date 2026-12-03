@@ -112,6 +112,7 @@ def main():
     parser.add_argument('--oldest-ready-memory-slot', action='store_true')
     parser.add_argument('--dual-retire', action='store_true')
     parser.add_argument('--store-load-forwarding', action='store_true')
+    parser.add_argument('--split-data-ports', action='store_true')
     parser.add_argument('--split-branch-resolution', action='store_true')
     parser.add_argument('--mem-issue', type=int,
                         help='override the memory issue queue depth')
@@ -171,7 +172,7 @@ def main():
         if layout != expected:
             raise ValueError("Unexpected packed memory bus layout")
 
-    cpu = Proc(ProcInterface(), bus.MemMsg)
+    cpu = Proc(ProcInterface(), bus.MemMsg, split_data_ports=args.split_data_ports)
     cpu.explicit_modulename = 'proc'
     cpu.elaborate()
     stabilize_module_names(cpu, {
@@ -185,7 +186,7 @@ def main():
     if args.predictor != 'baseline':
         rtl = map_predictor_memories(rtl, cpu.btb)
     with open(args.out, 'w') as out:
-        out.write(add_board_ports(rtl))
+        out.write(add_board_ports(rtl, split_data_ports=args.split_data_ports))
 
 
 if __name__ == '__main__':

@@ -11,6 +11,12 @@ VERILATOR ?= verilator
 RISCV_GCC ?= riscv64-unknown-elf-gcc
 RISCV_OBJCOPY ?= riscv64-unknown-elf-objcopy
 DCACHE_WAYS ?= 2
+SPLIT_DATA_PORTS ?= 0
+ifeq ($(SPLIT_DATA_PORTS),1)
+DATA_PORT_RTL_FLAGS := -DLIZARD_SPLIT_DATA_PORTS
+else ifneq ($(SPLIT_DATA_PORTS),0)
+$(error SPLIT_DATA_PORTS must be 0 or 1)
+endif
 CACHE_MODE ?= $(if $(filter 2,$(DCACHE_WAYS)),two-miss,baseline)
 ifneq ($(filter $(CACHE_MODE),baseline stream wb two-miss),$(CACHE_MODE))
 $(error CACHE_MODE must be baseline, stream, wb, or two-miss)
@@ -67,7 +73,8 @@ CACHE_RTL := ../lizard_cached.sv ../lizard_dcache.sv ../../common/lizard_icache_
 
 .PHONY: rtl guest bitstream sim cache-check
 rtl:
-	$(MAKE) -C .. rtl PROFILE=baseline BUILD="$(OUT)/core" PYTHON2="$(PYTHON2)" $(RTL_ARGS)
+	$(MAKE) -C .. rtl PROFILE=baseline BUILD="$(OUT)/core" PYTHON2="$(PYTHON2)" \
+		SPLIT_DATA_PORTS="$(SPLIT_DATA_PORTS)" $(RTL_ARGS)
 
 guest:
 	test -n "$(DOOM_SRC)" && test -f "$(WAD)"
@@ -87,7 +94,7 @@ sim: guest rtl
 	env -u PYTHONHOME -u PYTHONPATH $(VERILATOR) --cc --exe --build --assert -j $(JOBS) \
 		-O3 -CFLAGS "-O3 $(CACHE_CPP_FLAGS)" -Wno-fatal -Wno-USEBEFOREDECL --top-module ti375_game \
 		-GCLOCK_MHZ=$(BOARD_MHZ) -DLIZARD_NATIVE -DLIZARD_ICACHE_LINE_BITS=6 -DLIZARD_DCACHE_LINE_BITS=6 \
-		-DLIZARD_DCACHE_WAYS=$(DCACHE_WAYS) $(CACHE_RTL_FLAGS) $(CORE_RTL_FLAGS) \
+		-DLIZARD_DCACHE_WAYS=$(DCACHE_WAYS) $(CACHE_RTL_FLAGS) $(CORE_RTL_FLAGS) $(DATA_PORT_RTL_FLAGS) \
 		--Mdir "$(OUT)/game-sim" "$(CORE)" $(CACHE_RTL) ti375_game.sv "$(CURDIR)/game_sim.cpp"
 	"$(OUT)/game-sim/Vti375_game" "$(GUEST)" "$(WAD)"
 	env -u PYTHONHOME -u PYTHONPATH $(VERILATOR) --cc --exe --build --assert -j $(JOBS) \
@@ -103,7 +110,7 @@ cache-check:
 	"$(OUT)/axi-overlap/Vaxi_overlap_test"
 	env -u PYTHONHOME -u PYTHONPATH $(VERILATOR) --binary --timing --assert -j $(JOBS) -Wno-fatal \
 		-DLIZARD_DCACHE_LINE_BITS=6 -DLIZARD_DCACHE_STREAM -DLIZARD_DCACHE_WB_QUEUE \
-		-DLIZARD_DCACHE_MISS_SLOT \
+		-DLIZARD_DCACHE_MISS_SLOT $(DATA_PORT_RTL_FLAGS) \
 		--Mdir "$(OUT)/dcache-overlap" --top-module dcache_overlap_test \
 		../lizard_dcache.sv tests/dcache-overlap-test.sv
 	"$(OUT)/dcache-overlap/Vdcache_overlap_test"
