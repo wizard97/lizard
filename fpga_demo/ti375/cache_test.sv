@@ -101,7 +101,7 @@ module cache_test;
             @(negedge clk);
     endtask
 
-    localparam [63:0] A=64'h1020, B=64'h10a0, C=64'h1030, D=64'h9020, U=64'h1070;
+    localparam [63:0] A=64'h1020, B=64'h1220, C=64'h1040, D=64'h9020, U=64'h10e0;
     int before_forward;
     reg [75:0] saved_reply;
     initial begin

@@ -18,7 +18,7 @@ Each directory generates the core from this checkout and has its own
 | Core store queue | 8 entries | 8 entries |
 | Core committed store credits | 2 | 2 |
 | Wrapper I-cache | 32 KiB, four-way, 64-byte lines | 16 KiB, four-way, 16-byte lines |
-| Wrapper D-cache | 32 KiB, eight banks, 16-byte lines | 16 KiB, classic, 16-byte lines |
+| Wrapper D-cache | 32 KiB, eight banks, 64-byte lines | 16 KiB, classic, 16-byte lines |
 | D-cache request interface | Separate load and store ports | Shared port through a two-entry FIFO with empty bypass |
 
 ### Core load path
@@ -70,5 +70,5 @@ The classic D-cache has a foreground lookup and a background refill
 or writeback engine. It forwards a just-written word on a matching
 lookup. The game bus supplies a 16 KiB write-through second-level
 cache, SDRAM, flash and memory-mapped peripherals. The Ti375 timing
-harness exposes backing-memory ports and its benchmark replay models
-DDR4.
+harness exposes full-line backing-memory commands and its benchmark
+replay models DDR4.

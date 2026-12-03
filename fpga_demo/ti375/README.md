@@ -16,7 +16,7 @@ load result forwarding, and store-address priority. Its store queue can
 also assemble a load's value from older stores before they commit when
 the stores cover all requested bytes and their data is ready.
 The wrapper uses a 32 KiB four-way I-cache with 64-byte lines and a
-32 KiB banked write-back D-cache with 16-byte lines. The I-cache reads
+32 KiB banked write-back D-cache with 64-byte lines. The I-cache reads
 all four ways in parallel and returns an instruction on a hit one cycle
 after accepting the request. Each refill transfers one 64-bit word at
 a time. The four-way I-cache RTL is shared with the i9 build.
@@ -45,8 +45,19 @@ The directed cache test also checks forwarding, same-bank overlap,
 alignment faults, and reply backpressure.
 The associative I-cache test covers conflict misses, replacement,
 consecutive hits, and invalidation including epoch wrap.
-Use `ICACHE_INDEX=10 ICACHE_WAYS=1` in a separate build directory for
-the previous 16 KiB direct-mapped cache.
+Use `LINE_TRANSFERS=0 ICACHE_INDEX=10 ICACHE_WAYS=1` in a separate
+build directory for the previous 16 KiB direct-mapped cache.
+
+## Backing memory interface
+
+The timing harness contains both line adapters. Each adapter sends a single aligned
+read command and accepts eight 64-bit replies. A write streams eight
+64-bit words and waits for one backing completion. The harness exposes
+the resulting protocol through its registered stimulus and monitor.
+DDR timing in benchmark replay is supplied by the simulated controller.
+
+The earlier 16-byte D-cache and per-beat backing interface can be built
+with `LINE_TRANSFERS=0`. Use a separate build directory to compare them.
 
 ## Experimental 32 KiB Doom configuration
 
@@ -88,21 +99,18 @@ memory models. With DDR4 modeled at 113 MHz, Doom projects **68.49 FPS**.
 
 ## Default measurements
 
-Seed 7 reached **161.34 MHz** routed Fmax with **+0.041 ns setup** and
-**+0.035 ns hold** slack at a 6.239 ns clock constraint. The design uses
-**84,223 XLRs (23.21%)**, **78 BRAMs (2.90%)**, and **16 DSPs (1.19%)**.
-With store queue forwarding disabled, the previous release reached
-161.39 MHz at seed 13 and used 79,964 XLRs.
+Seed 23 reached **161.11 MHz** routed Fmax with **+0.032 ns setup** and
+**+0.012 ns hold** slack at a 6.239 ns clock constraint. The design uses
+**83,229 XLRs (22.94%)**, **76 BRAMs (2.83%)**, and **16 DSPs (1.19%)**.
 
-The replay uses nominal DDR4 timing with serialized 8-byte transfers.
-At 160 MHz, store queue forwarding improves geometric-mean throughput
-by **0.48%** across 28 workloads. LZ4 drops from **31,519,161 to
-29,415,213 cycles** and reaches **0.578 IPC**. The three scored Doom
-frames take **5,633,581 cycles** for **0.640 IPC** and **85.20 projected
-FPS**. The 500-iteration RV64 Dhrystone replay takes **175,803 cycles**
-for **0.890 IPC** and **1.619 DMIPS/MHz**.
-The Ti375 timing harness exposes the memory interfaces and omits the
-game peripherals.
+The replay models one aligned 64-byte DDR4 transaction per refill or
+writeback at 160 MHz. Doom takes **5,030,478 cycles** for **0.717 IPC**
+and **95.42 projected FPS**. RV64 Dhrystone takes **173,709 cycles** for
+**0.901 IPC** and **1.638 DMIPS/MHz**. The geomean throughput across 28
+workloads is **4.01%** higher than the previous Ti375 default.
+The programming image contains the core, caches, and line adapters at
+registered stimulus and monitor ports. DDR4 service is modeled during
+benchmark replay.
 
 Before registered memory issue credit, the optional 48-register
 configuration with a 512-entry direction table, 128 history captures,
