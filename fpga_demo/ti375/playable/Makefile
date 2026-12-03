@@ -11,11 +11,30 @@ VERILATOR ?= verilator
 RISCV_GCC ?= riscv64-unknown-elf-gcc
 RISCV_OBJCOPY ?= riscv64-unknown-elf-objcopy
 DCACHE_WAYS ?= 2
+CACHE_MODE ?= $(if $(filter 2,$(DCACHE_WAYS)),two-miss,baseline)
+ifneq ($(filter $(CACHE_MODE),baseline stream wb two-miss),$(CACHE_MODE))
+$(error CACHE_MODE must be baseline, stream, wb, or two-miss)
+endif
+ifneq ($(CACHE_MODE),baseline)
+CACHE_BUILD_ARGS += --stream-dcache
+CACHE_RTL_FLAGS += -DLIZARD_DCACHE_STREAM
+endif
+ifneq ($(filter $(CACHE_MODE),wb two-miss),)
+CACHE_BUILD_ARGS += --writeback-queue
+CACHE_RTL_FLAGS += -DLIZARD_DCACHE_WB_QUEUE
+CACHE_CPP_FLAGS += -DCACHE_WB_QUEUE
+endif
+ifeq ($(CACHE_MODE),two-miss)
+CACHE_BUILD_ARGS += --second-miss-slot
+CACHE_RTL_FLAGS += -DLIZARD_DCACHE_MISS_SLOT
+CACHE_CPP_FLAGS += -DCACHE_SECOND_MISS
+endif
 MAP_THREADS ?= $(if $(filter 2,$(DCACHE_WAYS)),4,6)
 ifeq ($(DCACHE_WAYS),2)
-CPU_ARGS ?= --predictor gshare-precompute --fast-btb-bits 7 --late-btb-bits 8 --direction-bits 12 --history-bits 12 --history-capture-bits 5 --ras-depth 4 --ras-mode early-bram --store-load-forwarding
+CPU_ARGS ?= --predictor gshare-precompute --fast-btb-bits 7 --late-btb-bits 8 --direction-bits 12 --history-bits 12 --history-capture-bits 5 --ras-depth 4 --ras-mode early-bram --store-load-forwarding --oldest-ready-memory-slot --dual-retire
 RTL_ARGS = CPU_ARGS="$(CPU_ARGS)"
 endif
+CORE_RTL_FLAGS = $(if $(filter --dual-retire,$(CPU_ARGS)),-DLIZARD_DUAL_RETIRE)
 ROUTE_THREADS ?= 5
 JOBS ?= 4
 
@@ -23,7 +42,7 @@ CORE := $(OUT)/core/proc.sv
 GUEST := $(OUT)/guest/game.bin
 CACHE_RTL := ../lizard_cached.sv ../lizard_dcache.sv ../../common/lizard_icache_associative.sv ../../common/lizard_line_port.sv
 
-.PHONY: rtl guest bitstream sim
+.PHONY: rtl guest bitstream sim cache-check
 rtl:
 	$(MAKE) -C .. rtl PROFILE=baseline BUILD="$(OUT)/core" PYTHON2="$(PYTHON2)" $(RTL_ARGS)
 
@@ -37,15 +56,30 @@ bitstream: guest rtl
 	test -x "$(EFINITY_PYTHON)"
 	env -u PYTHONPATH "$(EFINITY_PYTHON)" build.py --proc "$(CORE)" --game "$(GUEST)" \
 		--wad "$(WAD)" --out "$(OUT)/efinity" $(if $(SEED),--seed "$(SEED)") --dcache-ways "$(DCACHE_WAYS)" \
-		--map-threads "$(MAP_THREADS)" --route-threads "$(ROUTE_THREADS)"
+		--map-threads "$(MAP_THREADS)" --route-threads "$(ROUTE_THREADS)" $(CACHE_BUILD_ARGS) \
+		$(if $(ROUTE_PERIOD_NS),--route-period-ns "$(ROUTE_PERIOD_NS)")
 
 sim: guest rtl
 	env -u PYTHONHOME -u PYTHONPATH $(VERILATOR) --cc --exe --build --assert -j $(JOBS) \
-		-O3 -CFLAGS -O3 -Wno-fatal -Wno-USEBEFOREDECL --top-module ti375_game \
+		-O3 -CFLAGS "-O3 $(CACHE_CPP_FLAGS)" -Wno-fatal -Wno-USEBEFOREDECL --top-module ti375_game \
 		-GCLOCK_MHZ=160 -DLIZARD_NATIVE -DLIZARD_ICACHE_LINE_BITS=6 -DLIZARD_DCACHE_LINE_BITS=6 \
-		-DLIZARD_DCACHE_WAYS=$(DCACHE_WAYS) \
+		-DLIZARD_DCACHE_WAYS=$(DCACHE_WAYS) $(CACHE_RTL_FLAGS) $(CORE_RTL_FLAGS) \
 		--Mdir "$(OUT)/game-sim" "$(CORE)" $(CACHE_RTL) ti375_game.sv "$(CURDIR)/game_sim.cpp"
 	"$(OUT)/game-sim/Vti375_game" "$(GUEST)" "$(WAD)"
 	env -u PYTHONHOME -u PYTHONPATH $(VERILATOR) --cc --exe --build --assert -j $(JOBS) \
 		--top-module ti375_doom_video --Mdir "$(OUT)/video-sim" ti375_doom_video.sv "$(CURDIR)/video_sim.cpp"
 	"$(OUT)/video-sim/Vti375_doom_video"
+
+cache-check:
+	mkdir -p "$(OUT)"
+	$(VERILATOR) --binary --timing --assert -j $(JOBS) \
+		-DLIZARD_DCACHE_WB_QUEUE -DLIZARD_DCACHE_MISS_SLOT \
+		--Mdir "$(OUT)/axi-overlap" --top-module axi_overlap_test \
+		ti375_axi_line.sv tests/axi-overlap-test.sv
+	"$(OUT)/axi-overlap/Vaxi_overlap_test"
+	$(VERILATOR) --binary --timing --assert -j $(JOBS) -Wno-fatal \
+		-DLIZARD_DCACHE_LINE_BITS=6 -DLIZARD_DCACHE_STREAM -DLIZARD_DCACHE_WB_QUEUE \
+		-DLIZARD_DCACHE_MISS_SLOT \
+		--Mdir "$(OUT)/dcache-overlap" --top-module dcache_overlap_test \
+		../lizard_dcache.sv tests/dcache-overlap-test.sv
+	"$(OUT)/dcache-overlap/Vdcache_overlap_test"

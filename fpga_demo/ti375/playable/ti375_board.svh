@@ -37,6 +37,16 @@
     wire boot_command, boot_write, booted, boot_error;
     wire [32:0] boot_address;
     wire [511:0] boot_data;
+`ifdef LIZARD_DCACHE_WB_QUEUE
+    wire ddr_write_valid, ddr_write_ready, ddr_write_done, ddr_write_failed;
+    wire [32:0] ddr_write_address;
+    wire [511:0] ddr_write_data;
+`endif
+`ifdef LIZARD_DCACHE_MISS_SLOT
+    wire ddr_read_valid, ddr_read_ready, ddr_read_done, ddr_read_failed;
+    wire [32:0] ddr_read_address;
+    wire [511:0] ddr_read_data;
+`endif
     wire [7:0] buttons;
     wire [7:0] report;
     wire boot_tx_ready = tx_ready && boot_tx;
@@ -62,6 +72,18 @@
         .arready(axi0_ARREADY), .wready(axi0_WREADY), .bvalid(axi0_BVALID),
         .rvalid(axi0_RVALID), .rlast(axi0_RLAST), .bresp(axi0_BRESP),
         .rresp(axi0_RRESP), .rdata(axi0_RDATA)
+`ifdef LIZARD_DCACHE_WB_QUEUE
+        , .secondary_write_valid(booted && ddr_write_valid),
+        .secondary_write_ready(ddr_write_ready), .secondary_write_done(ddr_write_done),
+        .secondary_write_failed(ddr_write_failed), .secondary_write_address(ddr_write_address),
+        .secondary_write_data(ddr_write_data)
+`endif
+`ifdef LIZARD_DCACHE_MISS_SLOT
+        , .secondary_read_valid(booted && ddr_read_valid),
+        .secondary_read_ready(ddr_read_ready), .secondary_read_done(ddr_read_done),
+        .secondary_read_failed(ddr_read_failed), .secondary_read_address(ddr_read_address),
+        .secondary_read_data(ddr_read_data)
+`endif
     );
     wire game_command, game_write;
     wire [32:0] game_address;
@@ -113,6 +135,16 @@
         .command(game_command), .write(game_write), .address(game_address), .write_data(game_data),
         .ready(ready), .done(done), .failed(failed), .read_data(read_data), .core_error(game_error),
         .debug_valid(game_debug), .debug_data(game_debug_data)
+`ifdef LIZARD_DCACHE_WB_QUEUE
+        , .ddr_write_valid(ddr_write_valid), .ddr_write_ready(ddr_write_ready),
+        .ddr_write_done(ddr_write_done), .ddr_write_failed(ddr_write_failed),
+        .ddr_write_address(ddr_write_address), .ddr_write_data(ddr_write_data)
+`endif
+`ifdef LIZARD_DCACHE_MISS_SLOT
+        , .ddr_read_valid(ddr_read_valid), .ddr_read_ready(ddr_read_ready),
+        .ddr_read_done(ddr_read_done), .ddr_read_failed(ddr_read_failed),
+        .ddr_read_address(ddr_read_address), .ddr_read_data(ddr_read_data)
+`endif
     );
     ti375_doom_video video (
         .clk(clk), .reset(cpu_reset), .pixel_clk(pixel_clk),

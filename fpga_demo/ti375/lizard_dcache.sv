@@ -29,6 +29,18 @@ module lizard_dcache #(
     output wire cache_refill, cache_writeback, cache_fill_wait,
     output reg writeback_fault,
     output wire hit_under_refill, hit_under_writeback
+`ifdef LIZARD_DCACHE_WB_QUEUE
+    , output wire line_write_valid,
+    input wire line_write_ready, line_write_done, line_write_failed,
+    output reg [ADDRESS_BITS-1:0] line_write_address,
+    output reg [511:0] line_write_data
+`endif
+`ifdef LIZARD_DCACHE_MISS_SLOT
+    , output wire line_read_valid,
+    input wire line_read_ready, line_read_done, line_read_failed,
+    output wire [ADDRESS_BITS-1:0] line_read_address,
+    input wire [511:0] line_read_data
+`endif
 `ifdef VERILATOR
     , input wire [ADDRESS_BITS-1:0] inspect_address,
     output wire [8:0] inspect_byte
@@ -44,6 +56,11 @@ module lizard_dcache #(
     localparam BANK_BITS = INDEX_BITS - 8 - WAY_BITS;
     localparam BANKS = 1 << BANK_BITS;
     localparam BANK_ID_BITS = (BANK_BITS == 0) ? 1 : BANK_BITS;
+`ifdef LIZARD_DCACHE_STREAM
+    localparam STREAM_READ = 1;
+`else
+    localparam STREAM_READ = 0;
+`endif
 
     function automatic [BANK_ID_BITS-1:0] bank_of(input [SET_BITS-1:0] index);
         bank_of = BANK_ID_BITS'(index) & BANK_ID_BITS'(BANKS - 1);
@@ -135,14 +152,55 @@ module lizard_dcache #(
     reg [BEAT_BITS-1:0] beat;
     reg [63:0] victim_word, filled_word;
     reg [75:0] engine_reply;
+    reg engine_replied;
+`ifdef LIZARD_DCACHE_WB_QUEUE
+    reg write_pending, write_sent;
+`endif
+`ifdef LIZARD_DCACHE_MISS_SLOT
+    localparam [3:0] SIDE_FILL = 15;
+    reg side_valid, side_sent, side_returned, side_failed, serving_side;
+    reg [2:0] side_slot;
+    reg side_way;
+    reg [135:0] side_request;
+    wire [SET_BITS-1:0] side_index = side_request[67+LINE_BITS +: SET_BITS];
+    wire start_side;
+    wire installing_side = state == SIDE_FILL && side_returned && !side_failed;
+    assign line_read_address = {side_request[67+LINE_BITS +: ADDRESS_BITS-LINE_BITS],
+                                {LINE_BITS{1'b0}}};
+    assign line_read_valid = side_valid && !side_sent &&
+        !(write_pending && line_write_address == line_read_address);
+`else
+    wire installing_side = 1'b0;
+`endif
 
+    function automatic reserved_set(input [SET_BITS-1:0] index);
+`ifdef LIZARD_DCACHE_MISS_SLOT
+        reserved_set = side_valid && index == side_index;
+`else
+        reserved_set = 1'b0;
+`endif
+    endfunction
     wire idle = state == IDLE;
     wire engine_locked = !idle && !scan_active &&
-                         (state >= WB_READ && state <= FINISH);
+                         ((state >= WB_READ && state <= FINISH)
+`ifdef LIZARD_DCACHE_MISS_SLOT
+                          || state == SIDE_FILL
+`endif
+                         );
+`ifdef LIZARD_DCACHE_WB_QUEUE
+    reg [BEAT_BITS-1:0] victim_capture_beat;
+    wire victim_read = (state == WB_READ && !write_pending) ||
+                       (state == WB_CAPTURE && !(&victim_capture_beat));
+    wire write_overlaps_fill = write_pending &&
+        line_write_address[ADDRESS_BITS-1:LINE_BITS] ==
+        engine_request[67+LINE_BITS +: ADDRESS_BITS-LINE_BITS];
+    assign line_write_valid = write_pending && !write_sent;
+`else
     wire victim_read = state == WB_READ;
+`endif
     wire returned = memory_response_call && memory_response_ready;
     wire [1:0] bus_status = memory_response[68:67];
-    wire fill_write = state == FILL_RECV && returned && bus_status == 0;
+    wire fill_write = (state == FILL_RECV && returned && bus_status == 0) || installing_side;
     wire fill_install = fill_write && (&beat);
     wire [BANK_ID_BITS-1:0] engine_bank = bank_of(active_index);
     wire [8:0] engine_row = {active_index[SET_BITS-1:BANK_BITS], beat};
@@ -180,8 +238,10 @@ module lizard_dcache #(
     wire st_dirty = store_tag[st_hit_way][TAG_BITS];
     wire store_write = st_probe && st_is_hit && (!fill_write || st_dirty) &&
                        !(engine_locked && st_probe_index == active_index) &&
+                       !reserved_set(st_probe_index) &&
                        !(fill_write && bank_of(st_probe_index) == engine_bank);
-    wire ld_stale = engine_locked && ld_probe_index == active_index;
+    wire ld_stale = (engine_locked && ld_probe_index == active_index) ||
+                     reserved_set(ld_probe_index);
     wire miss_l = ld_probe && !ld_probe_replay && !ld_is_hit && !ld_stale &&
                   !(store_write && st_probe_index == ld_probe_index);
     wire miss_s = st_probe && !st_is_hit;
@@ -191,6 +251,13 @@ module lizard_dcache #(
     wire start_engine = start_l || start_s;
     wire [2:0] start_id = start_l ? ld_probe_id : st_probe_id;
     wire [SET_BITS-1:0] start_index = start_l ? ld_probe_index : st_probe_index;
+
+    function automatic taking_set(input [SET_BITS-1:0] index);
+        taking_set = start_engine && index == start_index;
+`ifdef LIZARD_DCACHE_MISS_SLOT
+        taking_set = taking_set || (start_side && index == ld_probe_index);
+`endif
+    endfunction
 
     wire [SET_BITS-1:0] lp_index = req_index[ld_pick_id];
     wire [SET_BITS-1:0] sp_index = req_index[st_pick_id];
@@ -207,12 +274,12 @@ module lizard_dcache #(
     wire lp_read = ld_pick && lp_cached && !lp_hazard &&
                    !(victim_read && lp_bank == engine_bank) &&
                    !(engine_locked && lp_index == active_index) &&
-                   !(start_engine && lp_index == start_index) &&
+                   !reserved_set(lp_index) && !taking_set(lp_index) &&
                    !(store_write && lp_index == st_probe_index &&
                      (!st_dirty || request[ld_pick_id][70 +: BEAT_BITS] == request[st_probe_id][70 +: BEAT_BITS]));
     wire sp_read = st_pick && sp_cached &&
                    !(engine_locked && sp_index == active_index) &&
-                   !(start_engine && sp_index == start_index) &&
+                   !reserved_set(sp_index) && !taking_set(sp_index) &&
                    !(store_write && !st_dirty && sp_index == st_probe_index);
     wire lp_uncached = ld_pick && !lp_cached && address_valid[ld_pick_id] && idle && !start_engine;
     wire sp_uncached = st_pick && !sp_cached && address_valid[st_pick_id] && idle && !start_engine;
@@ -223,11 +290,12 @@ module lizard_dcache #(
     // word may depend on a queued store or whose tag was updated.
     wire [SET_BITS-1:0] incoming_load_index = load_request[67+LINE_BITS +: SET_BITS];
     wire [BANK_ID_BITS-1:0] incoming_load_bank = bank_of(incoming_load_index);
-    wire fast_load = !ld_pick && (|admit[3:0]) && !store_call &&
+    wire fast_load = !ld_pick && (|admit[3:0]) &&
+        !store_call &&
         cacheable(load_request) && !(|uncached_pending) &&
         !(victim_read && incoming_load_bank == engine_bank) &&
         !(engine_locked && incoming_load_index == active_index) &&
-        !(start_engine && incoming_load_index == start_index);
+        !reserved_set(incoming_load_index) && !taking_set(incoming_load_index);
     wire fast_store = 1'b0;
     wire [7:4] pending_store_overlap;
     for (genvar j=4; j<8; j=j+1) begin : admission_hazard
@@ -272,6 +340,13 @@ module lizard_dcache #(
     end
     wire start_way = start_l ? load_victim : store_victim;
     wire [TAG_BITS+1:0] start_tag = start_l ? load_tag[load_victim] : store_tag[store_victim];
+`ifdef LIZARD_DCACHE_MISS_SLOT
+    // Reserve just one extra clean load miss. The primary engine still
+    // arbitrates the array ports and handles all dirty victim selection.
+    assign start_side = state == FILL_RECV && !side_valid && miss_l &&
+                        ordinary[ld_probe_id] &&
+                        !(&load_tag[load_victim][TAG_BITS+1:TAG_BITS]);
+`endif
 
     always_comb begin : select_requests
         for (integer i=0; i<8; i=i+1) begin
@@ -296,10 +371,11 @@ module lizard_dcache #(
                     st_eligible[i] = i>=4 && idle && !(|older_pending[i]);
                 end else if (i<4) begin
                     ld_eligible[i] = coverage[i] == (coverage[i] | req_mask[i]) ||
-                        (!(|conflict[i]) && !(engine_locked && req_index[i] == active_index) &&
+                        (!(|conflict[i]) && !reserved_set(req_index[i]) &&
+                         !(engine_locked && req_index[i] == active_index) &&
                          !(victim_read && bank_of(req_index[i]) == engine_bank));
                 end else begin
-                    st_eligible[i] = !(|conflict[i]) &&
+                    st_eligible[i] = !(|conflict[i]) && !reserved_set(req_index[i]) &&
                                      !(engine_locked && req_index[i] == active_index);
                 end
             end
@@ -335,7 +411,11 @@ module lizard_dcache #(
         end
     end
 
+`ifdef LIZARD_DCACHE_WB_QUEUE
+    wire scan_clean = scan_active && state == WB_RECV && line_write_done && !line_write_failed;
+`else
     wire scan_clean = scan_active && state == WB_RECV && returned && (&beat) && bus_status == 0;
+`endif
     wire meta_write = state == CLEAR || fill_write || (store_write && !st_dirty) || scan_clean;
     wire [SET_BITS-1:0] meta_index = (state == CLEAR || scan_clean) ? scan_index :
                                      fill_write ? active_index : st_probe_index;
@@ -377,10 +457,18 @@ module lizard_dcache #(
     end
 
     wire fill_target = beat == engine_request[70 +: BEAT_BITS];
+    // The line producer validates the whole transaction before exposing its
+    // first word. The set remains locked until installation has finished.
+    wire early_reply = STREAM_READ && fill_write && fill_target && !engine_request[132];
     wire [7:0] fill_store_mask = byte_mask(engine_request[66:64], engine_request[69:67]);
     wire [63:0] fill_store_word = engine_request[63:0] << {engine_request[69:67], 3'b000};
+    wire [63:0] reply_word =
+`ifdef LIZARD_DCACHE_MISS_SLOT
+        serving_side ? line_read_data[{beat, 6'b0} +: 64] :
+`endif
+        memory_response[63:0];
     wire [63:0] fill_data = engine_request[132] && fill_target ?
-        merge_bytes(memory_response[63:0], fill_store_word, fill_store_mask) : memory_response[63:0];
+        merge_bytes(reply_word, fill_store_word, fill_store_mask) : reply_word;
     wire [BANK_ID_BITS-1:0] sp_bank = bank_of(st_probe_index);
     wire [8:0] sp_row = {st_probe_index[SET_BITS-1:BANK_BITS], request[st_probe_id][70 +: BEAT_BITS]};
     wire [63:0] array_q [0:WAYS-1][0:BANKS-1];
@@ -476,6 +564,10 @@ module lizard_dcache #(
                     PROBE: begin
                         if (start_engine && start_id == 3'(i)) begin
                             phase[i] <= BACKGROUND;
+`ifdef LIZARD_DCACHE_MISS_SLOT
+                        end else if (start_side && ld_probe_id == 3'(i)) begin
+                            phase[i] <= BACKGROUND;
+`endif
                         end else if (i<4 && ld_is_hit && !ld_stale) begin
                             phase[i] <= DONE;
                             completion[i] <= reply(request[i], 0, load_value(load_word,
@@ -490,7 +582,12 @@ module lizard_dcache #(
                         end
                     end
                     RETRY: if (idle && !start_engine) phase[i] <= QUEUED;
-                    BACKGROUND: if (state == FINISH && engine_slot == 3'(i)) begin
+                    BACKGROUND: if (engine_slot == 3'(i) && early_reply) begin
+                        phase[i] <= DONE;
+                        completion[i] <= reply(engine_request, 0, load_value(
+                            reply_word, engine_request[66:64], engine_request[69:67]));
+                    end else if (state == FINISH && engine_slot == 3'(i) &&
+                                 !(STREAM_READ && engine_replied)) begin
                         phase[i] <= DONE;
                         completion[i] <= engine_reply;
                     end
@@ -536,9 +633,15 @@ module lizard_dcache #(
         end
     end
 
+`ifdef LIZARD_DCACHE_WB_QUEUE
+    assign memory_call = memory_ready && ((state == FILL_SEND && !write_overlaps_fill) ||
+                                          (state == UNC_SEND && !write_pending));
+    assign memory_response_call = memory_response_ready && (state == FILL_RECV || state == UNC_RECV);
+`else
     assign memory_call = memory_ready && (state == WB_SEND || state == FILL_SEND || state == UNC_SEND);
     assign memory_response_call = memory_response_ready &&
                                   (state == WB_RECV || state == FILL_RECV || state == UNC_RECV);
+`endif
     wire [63:0] memory_address = {{(64-ADDRESS_BITS){1'b0}},
         state == WB_SEND ? victim_tag : engine_request[67+ADDRESS_BITS-1:67+SET_BITS+LINE_BITS],
         active_index, beat, 3'b0};
@@ -549,13 +652,29 @@ module lizard_dcache #(
 
     assign fence_done = state == SCAN_DONE;
     assign cache_hit = (ld_probe && ld_is_hit && !ld_stale) || store_write || lp_forward;
-    assign cache_miss = start_engine && ordinary[start_id];
+    assign cache_miss = (start_engine && ordinary[start_id])
+`ifdef LIZARD_DCACHE_MISS_SLOT
+                        || start_side
+`endif
+                        ;
     assign cache_bypass = start_engine && !ordinary[start_id];
     assign cache_refill = memory_call && state == FILL_SEND;
+`ifdef LIZARD_DCACHE_WB_QUEUE
+    assign cache_writeback = line_write_valid && line_write_ready;
+`else
     assign cache_writeback = memory_call && state == WB_SEND;
-    assign cache_fill_wait = state == FILL_SEND || state == FILL_RECV;
+`endif
+    assign cache_fill_wait = state == FILL_SEND || state == FILL_RECV
+`ifdef LIZARD_DCACHE_MISS_SLOT
+                             || state == SIDE_FILL
+`endif
+                             ;
     assign hit_under_refill = cache_hit && cache_fill_wait;
-    wire writing_back = state >= WB_READ && state <= WB_RECV;
+    wire writing_back = (state >= WB_READ && state <= WB_RECV)
+`ifdef LIZARD_DCACHE_WB_QUEUE
+                        || write_pending
+`endif
+                        ;
     assign hit_under_writeback = cache_hit && writing_back;
 
     always @(posedge clk) begin
@@ -566,8 +685,42 @@ module lizard_dcache #(
             scan_way <= 0;
             active_way <= 0;
             beat <= 0;
+            engine_replied <= 0;
             writeback_fault <= 0;
+`ifdef LIZARD_DCACHE_MISS_SLOT
+            side_valid <= 0;
+            side_sent <= 0;
+            side_returned <= 0;
+            side_failed <= 0;
+            serving_side <= 0;
+`endif
+`ifdef LIZARD_DCACHE_WB_QUEUE
+            write_pending <= 0;
+            write_sent <= 0;
+`endif
         end else begin
+`ifdef LIZARD_DCACHE_MISS_SLOT
+            if (start_side) begin
+                side_valid <= 1;
+                side_sent <= 0;
+                side_returned <= 0;
+                side_slot <= ld_probe_id;
+                side_way <= load_victim;
+                side_request <= request[ld_probe_id];
+            end
+            if (line_read_valid && line_read_ready)
+                side_sent <= 1;
+            if (line_read_done) begin
+                side_returned <= 1;
+                side_failed <= line_read_failed;
+            end
+`endif
+`ifdef LIZARD_DCACHE_WB_QUEUE
+            if (line_write_valid && line_write_ready)
+                write_sent <= 1;
+            if (line_write_done)
+                write_pending <= 0;
+`endif
             if (scan_advance) begin
                 if (WAYS == 2)
                     scan_way <= !scan_way;
@@ -586,18 +739,47 @@ module lizard_dcache #(
                     active_way <= start_way;
                     victim_tag <= start_tag[TAG_BITS-1:0];
                     beat <= 0;
+                    engine_replied <= 0;
                     if (!ordinary[start_id])
                         state <= UNC_SEND;
                     else if (&start_tag[TAG_BITS+1:TAG_BITS])
                         state <= WB_READ;
                     else
                         state <= FILL_SEND;
-                end else if (fence_request && !(|occupied)) begin
+                end else if (fence_request && !(|occupied)
+`ifdef LIZARD_DCACHE_WB_QUEUE
+                             && !write_pending
+`endif
+                             ) begin
                     scan_active <= 1;
                     scan_index <= 0;
                     scan_way <= 0;
                     state <= SCAN_READ;
                 end
+`ifdef LIZARD_DCACHE_WB_QUEUE
+                WB_READ: if (!write_pending) begin
+                    // Pipeline the BRAM read and capture across consecutive words.
+                    victim_capture_beat <= beat;
+                    beat <= beat + 1'b1;
+                    state <= WB_CAPTURE;
+                end
+                WB_CAPTURE: begin
+                    line_write_data[{victim_capture_beat, 6'b0} +: 64] <=
+                        array_q[active_way][engine_bank];
+                    if (&victim_capture_beat) begin
+                        line_write_address <= {victim_tag, active_index, {LINE_BITS{1'b0}}};
+                        write_pending <= 1;
+                        write_sent <= 0;
+                        beat <= 0;
+                        state <= scan_active ? WB_RECV : FILL_SEND;
+                    end else begin
+                        victim_capture_beat <= beat;
+                        beat <= beat + 1'b1;
+                    end
+                end
+                WB_RECV: if (scan_clean)
+                    state <= scan_last ? SCAN_DONE : SCAN_READ;
+`else
                 WB_READ: state <= WB_CAPTURE;
                 WB_CAPTURE: begin
                     victim_word <= array_q[active_way][engine_bank];
@@ -618,8 +800,11 @@ module lizard_dcache #(
                         state <= FILL_SEND;
                     end
                 end
+`endif
                 FILL_SEND: if (memory_call) state <= FILL_RECV;
                 FILL_RECV: if (returned) begin
+                    if (early_reply)
+                        engine_replied <= 1;
                     if (fill_target)
                         filled_word <= memory_response[63:0];
                     if (bus_status != 0 && engine_request[132]) begin
@@ -632,7 +817,7 @@ module lizard_dcache #(
                         state <= FINISH;
                     end else begin
                         beat <= beat + 1'b1;
-                        state <= FILL_SEND;
+                        state <= STREAM_READ ? FILL_RECV : FILL_SEND;
                     end
                 end
                 UNC_SEND: if (memory_call) state <= UNC_RECV;
@@ -641,7 +826,35 @@ module lizard_dcache #(
                                      memory_response[68:0]};
                     state <= FINISH;
                 end
+`ifdef LIZARD_DCACHE_MISS_SLOT
+                SIDE_FILL: if (side_returned) begin
+                    if (early_reply)
+                        engine_replied <= 1;
+                    if (side_failed) begin
+                        engine_reply <= reply(engine_request, 2'd1, 64'b0);
+                        state <= FINISH;
+                    end else if (&beat)
+                        state <= FINISH;
+                    else
+                        beat <= beat + 1'b1;
+                end
+                FINISH: if (side_valid && !serving_side) begin
+                    engine_slot <= side_slot;
+                    engine_request <= side_request;
+                    active_index <= side_index;
+                    active_way <= side_way;
+                    beat <= 0;
+                    engine_replied <= 0;
+                    serving_side <= 1;
+                    state <= SIDE_FILL;
+                end else begin
+                    side_valid <= 0;
+                    serving_side <= 0;
+                    state <= IDLE;
+                end
+`else
                 FINISH: state <= IDLE;
+`endif
                 SCAN_READ: state <= SCAN_CHECK;
                 SCAN_CHECK: if (scan_dirty) begin
                     victim_tag <= scan_tag[TAG_BITS-1:0];
@@ -657,6 +870,12 @@ module lizard_dcache #(
                 end
                 default: ;
             endcase
+`ifdef LIZARD_DCACHE_WB_QUEUE
+            if (line_write_done && line_write_failed) begin
+                writeback_fault <= 1;
+                state <= FAILED;
+            end
+`endif
         end
     end
 endmodule

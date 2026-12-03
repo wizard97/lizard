@@ -115,7 +115,17 @@ def main():
     parser.add_argument("--dcache-ways", type=int, choices=(1, 2), default=2)
     parser.add_argument("--map-threads", type=int)
     parser.add_argument("--route-threads", type=int, default=5)
+    parser.add_argument("--stream-dcache", action="store_true")
+    parser.add_argument("--writeback-queue", action="store_true")
+    parser.add_argument("--second-miss-slot", action="store_true")
+    parser.add_argument("--route-period-ns", type=float)
     args = parser.parse_args()
+    if args.writeback_queue and not args.stream_dcache:
+        parser.error("--writeback-queue requires --stream-dcache")
+    if args.second_miss_slot and not args.writeback_queue:
+        parser.error("--second-miss-slot requires --writeback-queue")
+    if args.route_period_ns is not None and not 0 < args.route_period_ns <= PERIOD_NS:
+        parser.error("--route-period-ns must be positive and at most 6.25")
     two_way = args.dcache_ways == 2
     map_threads = args.map_threads if args.map_threads is not None else (4 if two_way else 6)
     if min(map_threads, args.route_threads) < 1:
@@ -142,9 +152,24 @@ def main():
 
     seed = args.seed if args.seed is not None else (TWO_WAY_SEED if two_way else 23)
     route_period = TWO_WAY_ROUTE_PERIOD_NS if two_way else PERIOD_NS
+    if args.route_period_ns is not None:
+        route_period = args.route_period_ns
     stage_core(args.proc.resolve(), target, 4, 6, True, dcache_ways=args.dcache_ways)
     for name in (*BOARD_SOURCES[1:], "ti375_board.svh", f"{TOP}.peri.xml"):
         shutil.copyfile(HERE / name, target / name)
+    if args.stream_dcache:
+        for name in ("lizard_dcache.sv", "ti375_game.sv"):
+            source = target / name
+            source.write_text("`define LIZARD_DCACHE_STREAM\n" + source.read_text())
+    top_flags = ""
+    if args.writeback_queue:
+        top_flags += "`define LIZARD_DCACHE_WB_QUEUE\n"
+    if args.second_miss_slot:
+        top_flags += "`define LIZARD_DCACHE_MISS_SLOT\n"
+    if top_flags:
+        for name in ("lizard_cached.sv", "lizard_dcache.sv", "ti375_game.sv", "ti375_axi_line.sv"):
+            source = target / name
+            source.write_text(top_flags + source.read_text())
     # The PLL remains at 160 MHz. Give the router a tighter setup target
     # for the two-way build to reproduce the qualified placement.
     sdc = HERE / f"{TOP}.sdc"
@@ -155,7 +180,7 @@ def main():
     top, count = re.subn(r"\bGAME_LINES=\d+", f"GAME_LINES={game_lines}", top)
     if count != 1:
         raise RuntimeError("Expected one game line-count parameter")
-    (target / f"{TOP}.sv").write_text(top)
+    (target / f"{TOP}.sv").write_text(top_flags + top)
     core_sources = ("proc.sv", "lizard_cached.sv", "lizard_icache.sv", "lizard_dcache.sv", "lizard_line_port.sv")
     write_project(target / f"{TOP}.xml", version, seed, (*BOARD_SOURCES, *core_sources), top=TOP)
 

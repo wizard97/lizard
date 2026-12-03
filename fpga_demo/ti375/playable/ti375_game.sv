@@ -17,6 +17,18 @@ module ti375_game #(
     output reg core_error,
     output wire debug_valid,
     output wire [63:0] debug_data
+`ifdef LIZARD_DCACHE_WB_QUEUE
+    , output wire ddr_write_valid,
+    input wire ddr_write_ready, ddr_write_done, ddr_write_failed,
+    output wire [32:0] ddr_write_address,
+    output wire [511:0] ddr_write_data
+`endif
+`ifdef LIZARD_DCACHE_MISS_SLOT
+    , output wire ddr_read_valid,
+    input wire ddr_read_ready, ddr_read_done, ddr_read_failed,
+    output wire [32:0] ddr_read_address,
+    input wire [511:0] ddr_read_data
+`endif
 );
     wire [1:0] core_call, core_ready, core_take, core_reply_ready;
     wire [135:0] core_request [0:1];
@@ -24,8 +36,21 @@ module ti375_game #(
     wire [1:0] mem_call, mem_ready, mem_take, mem_reply_ready;
     wire [135:0] request [0:1];
     wire [75:0] response;
+    wire cache_write_fault;
+`ifdef LIZARD_DCACHE_WB_QUEUE
+    wire [22:0] dcache_write_address;
+    assign ddr_write_address = {10'b0, dcache_write_address};
+`endif
+`ifdef LIZARD_DCACHE_MISS_SLOT
+    wire [22:0] dcache_read_address;
+    assign ddr_read_address = {10'b0, dcache_read_address};
+`endif
     for (genvar p=0; p<2; p=p+1) begin : ports
+`ifdef LIZARD_DCACHE_STREAM
+        lizard_line_port #(.STREAM_READ(p == 1)) adapter (
+`else
         lizard_line_port adapter (
+`endif
             .clk(clk), .reset(reset), .cache_call(core_call[p]), .cache_take(core_take[p]),
             .cache_request(core_request[p]), .cache_ready(core_ready[p]),
             .cache_reply_ready(core_reply_ready[p]), .cache_reply(core_reply[p]),
@@ -44,7 +69,18 @@ module ti375_game #(
         .mb_send_1_call(core_call[1]), .mb_send_1_msg(core_request[1]), .mb_send_1_rdy(core_ready[1]),
         .cache_hit(), .cache_miss(), .cache_fill_wait(), .cache_requests(), .cache_request_lost(), .retired(),
         .data_hit(), .data_miss(), .data_bypass(), .data_refill(), .data_writeback(), .data_fill_wait(),
-        .data_writeback_fault(), .data_fence_active(), .data_hit_under_refill(), .data_hit_under_writeback()
+        .data_writeback_fault(cache_write_fault), .data_fence_active(),
+        .data_hit_under_refill(), .data_hit_under_writeback()
+`ifdef LIZARD_DCACHE_WB_QUEUE
+        , .line_write_valid(ddr_write_valid), .line_write_ready(ddr_write_ready),
+        .line_write_done(ddr_write_done), .line_write_failed(ddr_write_failed),
+        .line_write_address(dcache_write_address), .line_write_data(ddr_write_data)
+`endif
+`ifdef LIZARD_DCACHE_MISS_SLOT
+        , .line_read_valid(ddr_read_valid), .line_read_ready(ddr_read_ready),
+        .line_read_done(ddr_read_done), .line_read_failed(ddr_read_failed),
+        .line_read_address(dcache_read_address), .line_read_data(ddr_read_data)
+`endif
 `ifdef VERILATOR
         , .disable_core_turnover(1'b0), .inspect_address(23'b0), .inspect_byte(),
         .live_loads(), .data_request_accepted()
@@ -117,7 +153,8 @@ module ti375_game #(
                 usec_tick <= 0;
             end else
                 usec_tick <= usec_tick + 1'b1;
-            if (debug_valid && (debug_data[63:60] == 4'hf || debug_data[63:56] == 8'hef))
+            if (cache_write_fault ||
+                (debug_valid && (debug_data[63:60] == 4'hf || debug_data[63:56] == 8'hef)))
                 core_error <= 1;
             case (state)
                 IDLE: begin

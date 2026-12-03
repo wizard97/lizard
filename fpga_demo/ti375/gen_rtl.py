@@ -27,6 +27,8 @@ def configure_core(args):
         RAS_DEPTH=4,
         RAS_SNAPSHOT_BITS=4,
         PRIORITIZE_STORE_ADDRESSES=True,
+        OLDEST_READY_MEMORY_SLOT=args.oldest_ready_memory_slot,
+        DUAL_RETIRE=args.dual_retire,
         ALU_ISSUE_TIME_WAKEUP=True,
         BUFFERED_LOAD_FORWARDING=True,
         EARLY_LOAD_WAKEUP=args.early_load_wakeup,
@@ -90,6 +92,8 @@ def main():
     parser.add_argument('--out', required=True, help='write the generated proc.sv to this path')
     parser.add_argument('--profile', choices=('baseline', 'doom32'), default='baseline')
     parser.add_argument('--early-load-wakeup', action='store_true')
+    parser.add_argument('--oldest-ready-memory-slot', action='store_true')
+    parser.add_argument('--dual-retire', action='store_true')
     parser.add_argument('--store-load-forwarding', action='store_true')
     parser.add_argument('--split-branch-resolution', action='store_true')
     parser.add_argument('--mem-issue', type=int,
