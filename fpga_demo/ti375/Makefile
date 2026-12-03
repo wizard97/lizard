@@ -15,7 +15,8 @@ CPU_ARGS ?= --predictor gshare-precompute --fast-btb-bits 8 --direction-bits 8 -
 PERIOD_NS ?= 6.239
 ICACHE_WAYS ?= 4
 ICACHE_LINE_BITS ?= 6
-SEED ?= 7
+LINE_TRANSFERS ?= 1
+SEED ?= $(if $(filter 1,$(LINE_TRANSFERS)),23,7)
 ICACHE_INDEX ?= 11
 else
 CPU_ARGS ?=
@@ -25,6 +26,15 @@ ICACHE_INDEX ?= $(if $(filter doom32,$(PROFILE)),11,10)
 ICACHE_WAYS ?= 1
 ICACHE_LINE_BITS ?= 4
 DCACHE_INDEX ?= 11
+LINE_TRANSFERS ?= 0
+ifeq ($(LINE_TRANSFERS),1)
+ifneq ($(ICACHE_WAYS)/$(ICACHE_LINE_BITS),4/6)
+$(error LINE_TRANSFERS=1 requires ICACHE_WAYS=4 and ICACHE_LINE_BITS=6)
+endif
+LINE_RTL := ../common/lizard_line_port.sv
+LINE_SMOKE := sim-line-port
+CORE_CACHE_FLAGS := -DLIZARD_DCACHE_LINE_BITS=6
+endif
 SEED ?= 7
 EFINITY_PYTHON ?= $(EFINITY_HOME)/bin/python3
 TOP := lizard_ti375_timing
@@ -41,36 +51,37 @@ CORE := $(OUT)/proc.sv lizard_cached.sv lizard_dcache.sv $(ICACHE_RTL)
 RAM_MODEL := $(EFINITY_HOME)/sim_models/verilog/efx_ram10.v
 CPU_SRC := $(shell find $(ROOT)/lizard -name '*.py')
 
-.PHONY: rtl bitstream sim sim-icache sim-cache sim-bram FORCE
+.PHONY: rtl bitstream sim sim-icache sim-cache sim-bram sim-line-port FORCE
 rtl: $(OUT)/proc.sv
 
 $(OUT):
 	mkdir -p "$@"
 
 $(OUT)/configuration: FORCE | $(OUT)
-	@printf '%s\n' '$(PROFILE)|$(CPU_ARGS)|$(ICACHE_INDEX)|$(DCACHE_INDEX)|$(PERIOD_NS)|$(SEED)|$(EFINITY_THREADS)|$(ICACHE_WAYS)|$(ICACHE_LINE_BITS)' > "$@.tmp"
+	@printf '%s\n' '$(PROFILE)|$(CPU_ARGS)|$(ICACHE_INDEX)|$(DCACHE_INDEX)|$(PERIOD_NS)|$(SEED)|$(EFINITY_THREADS)|$(ICACHE_WAYS)|$(ICACHE_LINE_BITS)|$(LINE_TRANSFERS)' > "$@.tmp"
 	@cmp -s "$@.tmp" "$@" && rm "$@.tmp" || mv "$@.tmp" "$@"
 
 $(OUT)/proc.sv: gen_rtl.py ../predictor_ram.py ../rtl_ports.py $(CPU_SRC) $(OUT)/configuration | $(OUT)
 	env -u PYTHONHOME PYTHONHASHSEED=0 PYTHONPATH="$(ROOT)$${PYTHONPATH:+:$$PYTHONPATH}" \
 		$(PYTHON2) gen_rtl.py --out "$@" --profile "$(PROFILE)" $(CPU_ARGS)
 
-$(OUT)/efinity/outflow/$(TOP).hex: $(CORE) $(TOP).sv build_efinity.py Makefile
+$(OUT)/efinity/outflow/$(TOP).hex: $(CORE) $(LINE_RTL) $(TOP).sv build_efinity.py Makefile
 	test -x "$(EFINITY_PYTHON)"
 	env -u PYTHONPATH "$(EFINITY_PYTHON)" build_efinity.py --proc "$<" --out "$(OUT)/efinity" \
 		--icache-index "$(ICACHE_INDEX)" --dcache-index "$(DCACHE_INDEX)" \
 		--icache-ways "$(ICACHE_WAYS)" --icache-line-bits "$(ICACHE_LINE_BITS)" \
-		--period-ns "$(PERIOD_NS)" --seed "$(SEED)" --threads "$(EFINITY_THREADS)"
+		--period-ns "$(PERIOD_NS)" --seed "$(SEED)" --threads "$(EFINITY_THREADS)" \
+		$(if $(filter 1,$(LINE_TRANSFERS)),--line-transfers)
 
 bitstream: $(OUT)/efinity/outflow/$(TOP).hex
 
 $(OUT)/core-sim/Vcore_test: core_test.sv $(CORE) Makefile
 	env -u PYTHONHOME -u PYTHONPATH $(VERILATOR) --binary --timing --assert -j $(JOBS) \
-		-Wno-fatal -Wno-USEBEFOREDECL -DLIZARD_NATIVE $(ICACHE_FLAGS) --top-module core_test \
+		-Wno-fatal -Wno-USEBEFOREDECL -DLIZARD_NATIVE $(ICACHE_FLAGS) $(CORE_CACHE_FLAGS) --top-module core_test \
 		-GICACHE_INDEX_BITS="$(ICACHE_INDEX)" -GDCACHE_INDEX_BITS="$(DCACHE_INDEX)" \
 		--Mdir "$(OUT)/core-sim" $(CORE) core_test.sv
 
-sim: $(OUT)/core-sim/Vcore_test sim-cache $(ICACHE_SMOKE)
+sim: $(OUT)/core-sim/Vcore_test sim-cache $(ICACHE_SMOKE) $(LINE_SMOKE)
 	"$(OUT)/core-sim/Vcore_test"
 
 $(OUT)/icache-sim/Vicache_test: ../common/lizard_icache_associative.sv icache_test.sv $(OUT)/configuration
@@ -81,9 +92,9 @@ $(OUT)/icache-sim/Vicache_test: ../common/lizard_icache_associative.sv icache_te
 sim-icache: $(OUT)/icache-sim/Vicache_test
 	"$<"
 
-$(OUT)/cache-sim/Vcache_test: lizard_dcache.sv cache_test.sv Makefile | $(OUT)
+$(OUT)/cache-sim/Vcache_test: lizard_dcache.sv cache_test.sv Makefile $(OUT)/configuration | $(OUT)
 	env -u PYTHONHOME -u PYTHONPATH $(VERILATOR) --binary --timing --assert -j $(JOBS) \
-		-Wno-fatal --top-module cache_test --Mdir "$(OUT)/cache-sim" $< cache_test.sv
+		-Wno-fatal $(CORE_CACHE_FLAGS) --top-module cache_test --Mdir "$(OUT)/cache-sim" $< cache_test.sv
 
 sim-cache: $(OUT)/cache-sim/Vcache_test
 	"$<"
@@ -91,6 +102,14 @@ sim-cache: $(OUT)/cache-sim/Vcache_test
 sim-bram: | $(OUT)
 	test -f "$(RAM_MODEL)"
 	env -u PYTHONHOME -u PYTHONPATH $(VERILATOR) --binary --timing --assert -j $(JOBS) \
-		-Wno-fatal -DLIZARD_EFX_BANKS --top-module cache_test --Mdir "$(OUT)/bram-sim" \
+		-Wno-fatal -DLIZARD_EFX_BANKS $(CORE_CACHE_FLAGS) --top-module cache_test --Mdir "$(OUT)/bram-sim" \
 		lizard_dcache.sv cache_test.sv "$(RAM_MODEL)"
 	"$(OUT)/bram-sim/Vcache_test"
+
+
+$(OUT)/line-port/Vlizard_line_port_test: ../common/lizard_line_port.sv ../common/lizard_line_port_test.sv | $(OUT)
+	env -u PYTHONHOME -u PYTHONPATH $(VERILATOR) --binary --timing --assert -j $(JOBS) \
+	    --top-module lizard_line_port_test --Mdir "$(OUT)/line-port" $^
+
+sim-line-port: $(OUT)/line-port/Vlizard_line_port_test
+	"$<"
