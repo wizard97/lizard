@@ -66,7 +66,9 @@ class IssueQueueInterface(Interface):
 class CompactingIssueQueue(Model):
 
   def __init__(s, interface, num_slots, registered_credit,
-               prioritize_ordered=False, bypass_last_notification=False):
+               prioritize_ordered=False, bypass_last_notification=False,
+               prioritize_oldest_slot=False):
+    assert not prioritize_oldest_slot or prioritize_ordered
     UseInterface(s, interface)
     last = num_slots - 1
     notifications = s.interface.NumNotify - int(bypass_last_notification)
@@ -174,10 +176,20 @@ class CompactingIssueQueue(Model):
 
       if prioritize_ordered:
 
-        @s.combinational
-        def classify(i=i):
-          s.ready_store[i].v = s.ready[i] and s.ordered[i]
-          s.overtaken_load[i].v = s.occupied[i] and s.overtaken[i].read_data
+        if prioritize_oldest_slot and i > 0:
+
+          @s.combinational
+          def classify(i=i):
+            # A ready head uses the existing oldest-load or oldest-store grant.
+            # Suppressing younger stores also prevents recording false overtakes.
+            s.ready_store[i].v = s.ready[i] and s.ordered[i] and not s.ready[0]
+            s.overtaken_load[i].v = s.occupied[i] and s.overtaken[i].read_data
+        else:
+
+          @s.combinational
+          def classify(i=i):
+            s.ready_store[i].v = s.ready[i] and s.ordered[i]
+            s.overtaken_load[i].v = s.occupied[i] and s.overtaken[i].read_data
 
         if i == 0:
           s.connect_wire(s.store_grant[0], s.ready_store[0])

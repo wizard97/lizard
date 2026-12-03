@@ -4,7 +4,7 @@ These builds connect Lizard's instruction and data memory methods to the board's
 
 The i9 uses `FPGA_SMALL`, and the Ti375 uses `FPGA_LARGE`. In Python, pass `DefaultConfig(CoreProfile.FPGA_SMALL)` as the `config` argument to `Proc`. The profiles are defined in [lizard.config.general](../lizard/config/general.py). The stock core uses the settings in `ASIC_LARGE`. The standalone FPGA RTL generator also starts from `asic-large` by default. Use `--profile fpga-small` or `--profile fpga-large` to select a board profile and add individual CLI overrides for sizing sweeps. Build directories contain only generated results and are separate from source. Use a different OUT for each revision and seed.
 
-The i9 timing build sets `ProcConfig.prioritize_store_addresses` to `False`. To enable store-address priority in Python, import `ProcConfig` from `lizard.config.general` and pass `ProcConfig(prioritize_store_addresses=True)` to `Proc`.
+The Ti375 profile enables store-address priority and lets a ready oldest memory entry issue ahead of younger stores. The i9 profile keeps both options off. Use `CORE_RTL_FLAGS=--no-prioritize-oldest-memory-slot` to compare Ti375 with store-address priority alone. To disable both, pass `CORE_RTL_FLAGS="--no-prioritize-store-addresses --no-prioritize-oldest-memory-slot"`. The corresponding per-core fields are `prioritize_store_addresses` and `prioritize_oldest_memory_slot`.
 
 The Ti375 timing build enables issue-time ALU wakeup, buffered load forwarding, and oldest-ready writeback. The i9 timing build uses fixed-priority writeback with both forwarding options off. Override the writeback policy with `CORE_RTL_FLAGS=--oldest-ready-writeback` or `CORE_RTL_FLAGS=--fixed-priority-writeback`. [Buffered load forwarding](../docs/buffered-load-forwarding.md)
 
@@ -17,6 +17,6 @@ The i9 uses an ECP5-45K in CABGA381 at speed grade 6. The board PLL clocks the c
 
     source /path/to/efinity/2026.2/bin/setup.sh
     make -C fpga_demo ti375 OUT=/tmp/lizard-ti375 PYTHON2=/path/to/python2 \
-      PYMTL_SRC=/path/to/pymtl PYMTL_DEPS=/path/to/py27-deps SEED=13 THREADS=2
+      PYMTL_SRC=/path/to/pymtl PYMTL_DEPS=/path/to/py27-deps THREADS=2
 
-Efinity's setup exports a Python 3 environment. The generator runs stock Python 2 with that environment removed. Ti375 builds use the C529 C4 timing model and the original LPDDR4 PHY and a dedicated 165 MHz AXI PLL. Default seed 13 with two routing threads reached 167.588 MHz with +0.094 ns setup and +0.012 ns hold slack at 165 MHz. Read the axi0_ACLK Fmax and timing slack in ti375/outflow/lizard_ti375_dram.timing.rpt, total usage in lizard_ti375_dram.place.rpt, and per-hierarchy usage in lizard_ti375_dram.hier_util.rpt.
+Efinity's setup exports a Python 3 environment. The generator runs stock Python 2 with that environment removed. Ti375 builds use the C529 C4 timing model and the original LPDDR4 PHY and a dedicated 165 MHz AXI PLL. Default seed 0 with two routing threads reached 167.448 MHz with +0.089 ns setup and +0.012 ns hold slack at 165 MHz. Read the axi0_ACLK Fmax and timing slack in ti375/outflow/lizard_ti375_dram.timing.rpt, total usage in lizard_ti375_dram.place.rpt, and per-hierarchy usage in lizard_ti375_dram.hier_util.rpt.

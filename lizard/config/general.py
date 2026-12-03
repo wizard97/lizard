@@ -89,6 +89,9 @@ class ProcConfig(object):
   # Let ready store addresses issue ahead of older loads.
   prioritize_store_addresses = _attr.ib(default=False)
 
+  # Let the oldest ready memory slot issue before younger store addresses.
+  prioritize_oldest_memory_slot = _attr.ib(default=False)
+
   # Forward loads in cacheable RAM at addresses below 2**N. Zero disables it.
   store_forward_ram_bits = _attr.ib(default=0)
 
@@ -212,8 +215,10 @@ _DEFAULT_CONFIGS = {
     CoreProfile.FPGA_SMALL: _FPGA_SMALL_CONFIG,
     CoreProfile.FPGA_LARGE: _attr.evolve(
         _FPGA_SMALL_CONFIG,
+        prioritize_store_addresses=True,
         store_forward_ram_bits=23,
         store_forwarding_mode=StoreForwardingMode.BYTE,
+        prioritize_oldest_memory_slot=True,
         alu_issue_time_wakeup=True,
         buffered_load_forwarding=True,
         oldest_ready_writeback=True),

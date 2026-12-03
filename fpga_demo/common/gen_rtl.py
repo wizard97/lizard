@@ -28,6 +28,10 @@ def stabilize_module_names(model, aliases, preserve_legacy_names,
     constructor_args.pop('types', None)
     if 'kwargs' in constructor_args:
         constructor_args['kwargs'].pop('types', None)
+    if not constructor_args.get('prioritize_oldest_memory_slot'):
+        constructor_args.pop('prioritize_oldest_memory_slot', None)
+    if not constructor_args.get('prioritize_oldest_slot'):
+        constructor_args.pop('prioritize_oldest_slot', None)
     if type(model).__name__ == 'MPipe':
         constructor_args.pop('config', None)
     if (type(model).__name__ in ('LsuMemPipe', 'MemRequestStage') and
@@ -88,7 +92,15 @@ parser.add_argument('--rob', dest='rob_size', type=int)
 parser.add_argument('--no-btb', dest='enable_btb', action='store_const', const=0)
 parser.add_argument('--i9-128-layout', action='store_true', default=False,
                     help='use the module names from the 128-entry i9 timing runs')
-parser.add_argument('--prioritize-store-addresses', action='store_true')
+store_priority = parser.add_mutually_exclusive_group()
+store_priority.add_argument('--prioritize-store-addresses', action='store_true')
+store_priority.add_argument('--no-prioritize-store-addresses',
+                            dest='prioritize_store_addresses', action='store_false')
+oldest_slot = parser.add_mutually_exclusive_group()
+oldest_slot.add_argument('--prioritize-oldest-memory-slot', action='store_true',
+                         help='let a ready head issue before younger store addresses')
+oldest_slot.add_argument('--no-prioritize-oldest-memory-slot',
+                         dest='prioritize_oldest_memory_slot', action='store_false')
 parser.add_argument('--store-forward-ram-bits', type=int, choices=[0] + list(range(3, 64)),
                     help='forward loads below this address width in cacheable RAM')
 parser.add_argument('--store-forwarding', dest='store_forwarding_mode',
@@ -137,6 +149,8 @@ config = attr.evolve(general.DefaultConfig(profile), **overrides)
 if (config.integer_issue_slots < 2 or config.memory_issue_slots < 2 or
         config.rob_size < 2 or config.rob_size & (config.rob_size - 1)):
     parser.error('Use at least two slots per queue and a power-of-two ROB.')
+if config.prioritize_oldest_memory_slot and not config.prioritize_store_addresses:
+    parser.error('Oldest-slot priority requires --prioritize-store-addresses.')
 if config.physical_registers < 33:
     parser.error('At least one spare physical register is required.')
 if not (1 <= config.btb_index_bits <= 12 and 0 <= config.direction_index_bits <= 12 and
