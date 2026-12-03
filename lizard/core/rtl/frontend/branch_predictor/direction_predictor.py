@@ -10,6 +10,24 @@ from lizard.util.rtl.register import Register, RegisterInterface
 from lizard.util.rtl.sync_ram import SynchronousRAM, SynchronousRAMInterface
 
 
+def PipelinedDirectionInterface():
+  """Launch a conditional lookup, return its registered direction, and train.
+
+  The fetch caller supplies the PC to request_prediction. One cycle later
+  predict_direction returns valid and taken. The branch stage supplies a
+  resolved PC and outcome through train. Invalidate_all restarts warmup.
+  """
+  return Interface([
+      MethodSpec('request_prediction', args={'pc': XLEN}, rets=None,
+                 call=True, rdy=False),
+      MethodSpec('predict_direction', args=None, rets={'valid': 1, 'taken': 1},
+                 call=False, rdy=False),
+      MethodSpec('train', args={'pc': XLEN, 'taken': 1}, rets=None,
+                 call=True, rdy=False),
+      InvalidateAllSpec(),
+  ])
+
+
 class PipelinedGShare(Model):
   """Predict from a two-bit counter read using PC XOR global history.
 
@@ -25,15 +43,7 @@ class PipelinedGShare(Model):
     saved_bits = word_bits + index_bits
     saved_entries = 1 << capture_bits
     last_entry = (1 << index_bits) - 1
-    UseInterface(s, Interface([
-        MethodSpec('request_prediction', args={'pc': XLEN}, rets=None,
-                   call=True, rdy=False),
-        MethodSpec('predict_direction', args=None, rets={'valid': 1, 'taken': 1},
-                   call=False, rdy=False),
-        MethodSpec('train', args={'pc': XLEN, 'taken': 1}, rets=None,
-                   call=True, rdy=False),
-        InvalidateAllSpec(),
-    ]))
+    UseInterface(s, PipelinedDirectionInterface())
 
     counter_ram = SynchronousRAMInterface(2, 1 << index_bits, 1, 1, write_forwarding=True)
     s.predict_ram = SynchronousRAM(counter_ram)
@@ -51,6 +61,7 @@ class PipelinedGShare(Model):
 
       @s.combinational
       def update_history():
+        # Shift a new outcome into resolved history or clear it on invalidation.
         s.history_value.v = zext(s.history.read_data, index_bits)
         s.history.write_call.v = s.invalidate_all_call or s.train_call
         s.history.write_data.v = (0 if s.invalidate_all_call else
@@ -91,6 +102,7 @@ class PipelinedGShare(Model):
 
     @s.combinational
     def address():
+      # Hash PC and history, and reuse a saved counter index only on a matching tag.
       s.read_hash.v = s.request_prediction_pc[2:key_hi] ^ s.request_prediction_pc[key_hi:key_end]
       s.train_hash.v = s.train_pc[2:key_hi] ^ s.train_pc[key_hi:key_end]
       s.read_index.v = s.read_hash ^ s.history_value
@@ -105,6 +117,7 @@ class PipelinedGShare(Model):
 
     @s.combinational
     def update():
+      # Track registered lookup validity, capture history indices, and advance warmup.
       accepting = not s.invalidate_all_call and not s.clearing.read_data
       s.prediction_valid.write_data.v = s.request_prediction_call and accepting
       s.update_valid.write_data.v = s.train_call and accepting
@@ -121,6 +134,7 @@ class PipelinedGShare(Model):
 
     @s.combinational
     def write_counter():
+      # Initialize the addressed counter or train it toward the resolved outcome.
       s.counter_write_call.v = (s.clearing.read_data or s.update_valid.read_data) and (
           not s.reset and not s.invalidate_all_call)
       if s.clearing.read_data:
