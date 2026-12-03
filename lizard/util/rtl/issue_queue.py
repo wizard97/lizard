@@ -1,5 +1,6 @@
 from pymtl import *
 from lizard.bitutil import clog2
+from lizard.config.general import OLDEST_READY_MEMORY_SLOT
 from lizard.util.rtl.pipeline_stage import gen_valid_value_manager
 from lizard.util.rtl.register import Register, RegisterInterface
 from lizard.util.rtl.method import MethodSpec
@@ -486,7 +487,24 @@ class CompactIssueQueue(Model):
     if prioritize_ordered:
       s.ready_ordered = Wire(num_slots)
       s.ready_load = Wire(num_slots)
-      s.ordered_grant = Wire(num_slots)
+      if OLDEST_READY_MEMORY_SLOT:
+        s.ready_priority = Wire(num_slots)
+        s.ready_age_group = Wire(num_slots)
+
+        oldest_quota = min(1, num_slots)
+        oldest_mask = (1 << oldest_quota) - 1
+
+        @s.combinational
+        def select_group():
+          s.ready_age_group.v = s.ready_ordered | s.ready_load
+          if s.ready_age_group[0:oldest_quota] != 0:
+            s.ready_priority.v = s.ready_age_group & oldest_mask
+          elif s.ready_ordered != 0:
+            s.ready_priority.v = s.ready_ordered
+          else:
+            s.ready_priority.v = s.ready_load
+      else:
+        s.ordered_grant = Wire(num_slots)
       s.crossed_load = Wire(num_slots)
       s.crossed = [Wire(1) for _ in range(num_slots)]
       s.next_crossed = [Wire(1) for _ in range(num_slots + 1)]
@@ -579,35 +597,59 @@ class CompactIssueQueue(Model):
           s.ready_ordered[i].v = s.ordered[i] and s.ready[i]
           s.crossed_load[i].v = s.resident[i] and s.crossed[i]
 
-        if i == 0:
-          s.connect_wire(s.ordered_grant[0], s.ready_ordered[0])
+        if OLDEST_READY_MEMORY_SLOT:
+          if i == 0:
 
-          @s.combinational
-          def first_grant():
-            s.ready_load[0].v = s.ready[0] and not s.ordered[0]
-            s.grant[0].v = s.ordered_grant[0] or (
-                s.ready_load[0] and s.ready_ordered == 0)
-        else:
-          @s.combinational
-          def priority_grant(i=i):
-            s.ordered_grant[i].v = (
-                s.ready_ordered[i] and s.ready_ordered[:i] == 0)
-            s.ready_load[i].v = (
-                s.ready[i] and not s.ordered[i] and
-                (s.resident[:i] & s.ordered[:i]) == 0 and
-                s.crossed_load[:i] == 0)
-            s.grant[i].v = s.ordered_grant[i] or (
-                s.ready_ordered == 0 and s.ready_load[i] and
-                s.ready_load[:i] == 0)
+            @s.combinational
+            def first_grant():
+              s.ready_load[0].v = s.ready[0] and not s.ordered[0]
+              s.grant[0].v = s.ready_priority[0]
+          else:
+            @s.combinational
+            def priority_grant(i=i):
+              s.ready_load[i].v = (
+                  s.ready[i] and not s.ordered[i] and
+                  (s.resident[:i] & s.ordered[:i]) == 0 and
+                  s.crossed_load[:i] == 0)
+              s.grant[i].v = s.ready_priority[i] and s.ready_priority[:i] == 0
 
-        if i < last:
-          @s.combinational
-          def note_overtake(i=i):
-            s.next_crossed[i].v = (
-                s.crossed[i] or
-                (not s.ordered[i] and s.remove_call and
-                 s.ordered_grant[i + 1:] != 0))
+          if i < last:
+            @s.combinational
+            def note_overtake(i=i):
+              s.next_crossed[i].v = (
+                  s.crossed[i] or
+                  (not s.ordered[i] and s.remove_call and
+                   (s.grant[i + 1:] & s.ordered[i + 1:]) != 0))
         else:
+          if i == 0:
+            s.connect_wire(s.ordered_grant[0], s.ready_ordered[0])
+
+            @s.combinational
+            def first_grant():
+              s.ready_load[0].v = s.ready[0] and not s.ordered[0]
+              s.grant[0].v = s.ordered_grant[0] or (
+                  s.ready_load[0] and s.ready_ordered == 0)
+          else:
+            @s.combinational
+            def priority_grant(i=i):
+              s.ordered_grant[i].v = (
+                  s.ready_ordered[i] and s.ready_ordered[:i] == 0)
+              s.ready_load[i].v = (
+                  s.ready[i] and not s.ordered[i] and
+                  (s.resident[:i] & s.ordered[:i]) == 0 and
+                  s.crossed_load[:i] == 0)
+              s.grant[i].v = s.ordered_grant[i] or (
+                  s.ready_ordered == 0 and s.ready_load[i] and
+                  s.ready_load[:i] == 0)
+
+          if i < last:
+            @s.combinational
+            def note_overtake(i=i):
+              s.next_crossed[i].v = (
+                  s.crossed[i] or
+                  (not s.ordered[i] and s.remove_call and
+                   s.ordered_grant[i + 1:] != 0))
+        if i == last:
           s.connect_wire(s.next_crossed[i], s.crossed[i])
 
         @s.tick_rtl
