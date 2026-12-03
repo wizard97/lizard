@@ -52,7 +52,7 @@ the previous 16 KiB direct-mapped cache.
 ## Experimental 64-byte line transfers
 
 ```bash
-make -C fpga_demo/ti375 LINE_TRANSFERS=1 BUILD=build-line64 bitstream sim
+make -C fpga_demo/ti375 LINE_TRANSFERS=1 SEED=23 BUILD=build-line64 bitstream sim
 ```
 
 This option uses 64-byte lines in both 32 KiB caches and places the line
@@ -61,6 +61,11 @@ read command and accepts eight 64-bit replies. A write streams eight
 64-bit words and waits for one backing completion. The harness exposes
 the resulting protocol through its registered stimulus and monitor.
 DDR timing in benchmark replay is supplied by the simulated controller.
+
+Seed 23 routed at 161.11 MHz with +0.032 ns setup and +0.012 ns hold
+slack at the 160.28 MHz constraint. It used 83,229 XLRs, 76 BRAMs, and
+16 DSPs. The 160 MHz replay reached 95.42 projected Doom FPS and
+improved the 28-workload throughput geomean by 4.01%.
 
 ## Experimental 32 KiB Doom configuration
 

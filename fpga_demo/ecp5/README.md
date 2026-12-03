@@ -65,6 +65,11 @@ and the SDRAM controller's native four-beat reads. Dirty writebacks stream
 eight words and acknowledge completion after the final SDRAM write.
 Boot, flash reads, MMIO, and framebuffer DMA use the existing board paths.
 
+Seed 11 routed at 33.38 MHz with +0.811 ns CPU setup slack at 32.5 MHz.
+The build used 35,082 logic cells, 11,318 flip-flops, 92 BRAMs, and 16
+DSPs. The seven-frame board replay reached 13.64 FPS at 32.5 MHz. The
+16-byte default reached 18.99 FPS at the same clock.
+
 ## Board measurements
 
 The default full-board replay reached **18.99 FPS at 32.5 MHz**. The
