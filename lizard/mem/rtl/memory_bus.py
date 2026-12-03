@@ -198,6 +198,16 @@ class MemMsg(object):
                                                         s.data_nbytes)
 
 
+def split_data_port_methods(MemMsg):
+  """Independent load data and store-credit handshakes."""
+  return (
+      MethodSpec('mb_send_load', {'msg': MemMsg.req}, None, call=True, rdy=True),
+      MethodSpec('mb_recv_load', None, {'msg': MemMsg.resp}, call=True, rdy=True),
+      MethodSpec('mb_send_store', {'msg': MemMsg.req}, None, call=True, rdy=True),
+      MethodSpec('mb_recv_store', None, None, call=True, rdy=True),
+  )
+
+
 class MemoryBusInterface(Interface):
 
   def __init__(s, num_ports, opaque_nbits, test_nbits, addr_nbits, data_nbytes):

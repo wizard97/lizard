@@ -27,6 +27,7 @@ from lizard.core.rtl.backend.writeback import Writeback, WritebackInterface
 from lizard.core.rtl.backend.commit import Commit, CommitInterface
 from lizard.core.rtl.messages import ExecuteMsg
 from lizard.core.rtl.kill_unit import KillNotifier, RedirectNotifier
+from lizard.mem.rtl.memory_bus import split_data_port_methods
 from lizard.util import line_block
 from lizard.util.line_block import Divider, LineBlock
 from lizard.config.general import *
@@ -57,11 +58,13 @@ class Proc(Model):
   8. Commit: Reorder the instruction in a ROB and retire then when they reach the head
   """
 
-  def __init__(s, interface, MemMsg):
+  def __init__(s, interface, MemMsg, split_data_ports=False):
     assert not ALU_ISSUE_TIME_WAKEUP or (NATIVE_CORE and COMPACT_ISSUE), (
         'Issue-time ALU wakeup requires the native compact queues.')
     assert not BUFFERED_LOAD_FORWARDING or (NATIVE_CORE and COMPACT_ISSUE), (
         'Buffered load forwarding requires the native compact queues.')
+    assert not split_data_ports or (NATIVE_CORE and STORE_CREDITS), (
+        'Split data ports require the native core and store credits.')
     UseInterface(s, interface)
     s.require(
         MethodSpec(
@@ -73,20 +76,6 @@ class Proc(Model):
         ),
         MethodSpec(
             'mb_send_0',
-            args={'msg': MemMsg.req},
-            rets=None,
-            call=True,
-            rdy=True,
-        ),
-        MethodSpec(
-            'mb_recv_1',
-            args=None,
-            rets={'msg': MemMsg.resp},
-            call=True,
-            rdy=True,
-        ),
-        MethodSpec(
-            'mb_send_1',
             args={'msg': MemMsg.req},
             rets=None,
             call=True,
@@ -107,6 +96,14 @@ class Proc(Model):
             rdy=True,
         ),
     )
+    if split_data_ports:
+      data_methods = split_data_port_methods(MemMsg)
+    else:
+      data_methods = (
+          MethodSpec('mb_recv_1', None, {'msg': MemMsg.resp}),
+          MethodSpec('mb_send_1', {'msg': MemMsg.req}, None),
+      )
+    s.require(*data_methods)
 
     # Dataflow
     DFLOW_NUM_SRC_PORTS = 2
@@ -146,13 +143,12 @@ class Proc(Model):
     if STORE_FORWARD_RAM_BITS:
       assert prioritize_store_addresses, (
           "Store forwarding requires native compact issue and ordered stores")
+    s.mflow = MemoryFlowManager(
+        s.mflow_interface, MemMsg, STORE_CREDITS if NATIVE_CORE else 0,
+        seq_nbits=INST_IDX_NBITS if prioritize_store_addresses else 0,
+        split_data_ports=split_data_ports)
     if prioritize_store_addresses:
-      s.mflow = MemoryFlowManager(s.mflow_interface, MemMsg, STORE_CREDITS,
-                                  seq_nbits=INST_IDX_NBITS)
       s.connect(s.mflow.rob_head, s.cflow.get_head_seq)
-    else:
-      s.mflow = MemoryFlowManager(s.mflow_interface, MemMsg,
-                                  STORE_CREDITS if NATIVE_CORE else 0)
     if NATIVE_CORE:
       s.core_turnover = InPort(1)
       s.live_loads = OutPort(3)
@@ -165,8 +161,12 @@ class Proc(Model):
         s.retired_second = OutPort(1)
         s.retired_second_pc = OutPort(XLEN)
       s.connect(s.mflow.core_turnover, s.core_turnover)
-    s.connect_m(s.mb_recv_1, s.mflow.mb_recv)
-    s.connect_m(s.mb_send_1, s.mflow.mb_send)
+    if split_data_ports:
+      for method in data_methods:
+        s.connect_m(getattr(s, method.name), getattr(s.mflow, method.name))
+    else:
+      s.connect_m(s.mb_recv_1, s.mflow.mb_recv)
+      s.connect_m(s.mb_send_1, s.mflow.mb_send)
 
     # Kill notifier
     s.kill_notifier = KillNotifier(s.cflow_interface.KillArgType)

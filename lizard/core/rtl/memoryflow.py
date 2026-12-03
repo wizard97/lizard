@@ -6,6 +6,7 @@ from lizard.util.rtl.registerfile import RegisterFile
 from lizard.util.rtl.overlap_checker import AlignedOverlapChecker, OverlapChecker, OverlapCheckerInterface
 from lizard.util.rtl.logic import LogicOperatorInterface, Or
 from lizard.core.rtl.memory_arbiter import MemoryArbiterInterface, MemoryArbiter
+from lizard.mem.rtl.memory_bus import split_data_port_methods
 from lizard.bitutil import clog2, clog2nz
 from lizard.bitutil.bit_struct_generator import *
 
@@ -129,25 +130,18 @@ def AddrSizePair(addr_len, size_len):
 
 class MemoryFlowManager(Model):
 
-  def __init__(s, interface, MemMsg, store_credits=0, seq_nbits=0):
+  def __init__(s, interface, MemMsg, store_credits=0, seq_nbits=0,
+               split_data_ports=False):
     UseInterface(s, interface)
 
-    s.require(
-        MethodSpec(
-            'mb_send',
-            args={'msg': MemMsg.req},
-            rets=None,
-            call=True,
-            rdy=True,
-        ),
-        MethodSpec(
-            'mb_recv',
-            args=None,
-            rets={'msg': MemMsg.resp},
-            call=True,
-            rdy=True,
-        ),
-    )
+    if split_data_ports:
+      data_methods = split_data_port_methods(MemMsg)
+    else:
+      data_methods = (
+          MethodSpec('mb_send', {'msg': MemMsg.req}, None),
+          MethodSpec('mb_recv', None, {'msg': MemMsg.resp}),
+      )
+    s.require(*data_methods)
 
     s.store_address_table = RegisterFile(
         AddrSizePair(s.interface.Addr.nbits, s.interface.Size.nbits),
@@ -169,7 +163,8 @@ class MemoryFlowManager(Model):
     ]
     s.memory_arbiter = MemoryArbiter(
         MemoryArbiterInterface(s.interface.Addr, s.interface.Size,
-                               s.interface.Data), MemMsg, store_credits)
+                               s.interface.Data), MemMsg, store_credits,
+        split_data_ports=split_data_ports)
     if store_credits:
       s.send_load_tag = InPort(2)
       s.recv_load_tag = OutPort(2)
@@ -177,8 +172,8 @@ class MemoryFlowManager(Model):
       s.connect(s.memory_arbiter.send_load_tag, s.send_load_tag)
       s.connect(s.recv_load_tag, s.memory_arbiter.recv_load_tag)
       s.connect(s.memory_arbiter.core_turnover, s.core_turnover)
-    s.connect_m(s.memory_arbiter.mb_send, s.mb_send)
-    s.connect_m(s.memory_arbiter.mb_recv, s.mb_recv)
+    for method in data_methods:
+      s.connect_m(getattr(s.memory_arbiter, method.name), getattr(s, method.name))
     s.connect_m(s.memory_arbiter.store_acks_outstanding,
                 s.store_acks_outstanding)
 
