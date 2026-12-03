@@ -10,7 +10,8 @@ PYTHON2 ?= python2
 VERILATOR ?= verilator
 RISCV_GCC ?= riscv64-unknown-elf-gcc
 RISCV_OBJCOPY ?= riscv64-unknown-elf-objcopy
-SEED ?= 23
+DCACHE_WAYS ?= 2
+SEED ?= $(if $(filter 2,$(DCACHE_WAYS)),13,23)
 MAP_THREADS ?= 6
 ROUTE_THREADS ?= 5
 JOBS ?= 4
@@ -32,13 +33,14 @@ guest:
 bitstream: guest rtl
 	test -x "$(EFINITY_PYTHON)"
 	env -u PYTHONPATH "$(EFINITY_PYTHON)" build.py --proc "$(CORE)" --game "$(GUEST)" \
-		--wad "$(WAD)" --out "$(OUT)/efinity" --seed "$(SEED)" \
+		--wad "$(WAD)" --out "$(OUT)/efinity" --seed "$(SEED)" --dcache-ways "$(DCACHE_WAYS)" \
 		--map-threads "$(MAP_THREADS)" --route-threads "$(ROUTE_THREADS)"
 
 sim: guest rtl
 	env -u PYTHONHOME -u PYTHONPATH $(VERILATOR) --cc --exe --build --assert -j $(JOBS) \
 		-O3 -CFLAGS -O3 -Wno-fatal -Wno-USEBEFOREDECL --top-module ti375_game \
 		-GCLOCK_MHZ=160 -DLIZARD_NATIVE -DLIZARD_ICACHE_LINE_BITS=6 -DLIZARD_DCACHE_LINE_BITS=6 \
+		-DLIZARD_DCACHE_WAYS=$(DCACHE_WAYS) \
 		--Mdir "$(OUT)/game-sim" "$(CORE)" $(CACHE_RTL) ti375_game.sv "$(CURDIR)/game_sim.cpp"
 	"$(OUT)/game-sim/Vti375_game" "$(GUEST)" "$(WAD)"
 	env -u PYTHONHOME -u PYTHONPATH $(VERILATOR) --cc --exe --build --assert -j $(JOBS) \
