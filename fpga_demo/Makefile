@@ -46,4 +46,4 @@ ti375: generate-ti375
 	@test -n "$(EFINITY_HOME)" || { echo "Source the pinned Efinity bin/setup.sh."; exit 1; }
 	"$(EFINITY_PYTHON)" "$(DEMO)/ti375/build_efinity.py" \
 	    --proc "$(BUILD_ROOT)/ti375/core/proc.sv" --out "$(BUILD_ROOT)/ti375" \
-	    --seed "$(or $(SEED),13)" --threads "$(THREADS)"
+	    --seed "$(or $(SEED),0)" --threads "$(THREADS)"
