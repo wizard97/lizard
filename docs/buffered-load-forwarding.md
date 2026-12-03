@@ -40,7 +40,7 @@ of the forwarding path.
 
 ## Cycle N — LSU reply and result capture
 
-1. The data memory port exposes a response through `mb_recv_1()`. Inside
+1. The load port exposes its response through `mb_recv_load()`. Inside
    `MemoryFlowManager`, `MemoryArbiter` exposes a read reply as
    `recv_load()` with `rdy`, `tag`, and `data`. The LSU asserts the
    method's `call` to consume the reply, which propagates back to the

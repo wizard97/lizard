@@ -1,4 +1,5 @@
-from lizard.config.general import StoreForwardingMode
+from enum import Enum
+
 from lizard.util.rtl.async_ram import AsynchronousRAM, AsynchronousRAMInterface
 from pymtl import *
 from lizard.util.rtl.interface import Interface, UseInterface
@@ -110,6 +111,13 @@ def AddrSizePair(addr_len, size_len):
       Field('addr', addr_len),
       Field('size', size_len),
   ]
+
+
+class StoreForwardingMode(Enum):
+  """Choose how an eligible load looks up pending stores."""
+
+  SINGLE = 'single'
+  BYTE = 'byte'
 
 
 class MemoryFlowManager(Model):

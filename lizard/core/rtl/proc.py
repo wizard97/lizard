@@ -31,6 +31,7 @@ from lizard.core.rtl.kill_unit import KillNotifier, RedirectNotifier
 from lizard.util import line_block
 from lizard.util.line_block import Divider, LineBlock
 from lizard.config.general import *
+from lizard.mem.rtl.memory_bus import split_data_port_methods
 
 
 class ProcInterface(Interface):
@@ -63,7 +64,8 @@ class Proc(Model):
       config = ProcConfig()
     types = BackendTypes(config)
     UseInterface(s, interface)
-    s.require(
+    data_methods = split_data_port_methods(MemMsg)
+    s.require(*(
         DataFenceSpec(),
         MemoryControlSpec(),
         MethodSpec('invalidate_instructions', args=None, rets=None,
@@ -82,20 +84,7 @@ class Proc(Model):
             call=True,
             rdy=True,
         ),
-        MethodSpec(
-            'mb_recv_1',
-            args=None,
-            rets={'msg': MemMsg.resp},
-            call=True,
-            rdy=True,
-        ),
-        MethodSpec(
-            'mb_send_1',
-            args={'msg': MemMsg.req},
-            rets=None,
-            call=True,
-            rdy=True,
-        ),
+    ) + data_methods + (
         MethodSpec(
             'db_recv',
             args=None,
@@ -110,7 +99,7 @@ class Proc(Model):
             call=True,
             rdy=True,
         ),
-    )
+    ))
 
     # Dataflow
     DFLOW_NUM_SRC_PORTS = 2
@@ -153,8 +142,8 @@ class Proc(Model):
     if mem_seq_nbits:
       s.connect_m(s.mflow.get_head, s.cflow.get_head)
     s.connect_m(s.mflow.memory_control, s.memory_control)
-    s.connect_m(s.mb_recv_1, s.mflow.mb_recv)
-    s.connect_m(s.mb_send_1, s.mflow.mb_send)
+    for method in data_methods:
+      s.connect_m(getattr(s, method.name), getattr(s.mflow, method.name))
 
     # Kill notifier
     s.kill_notifier = KillNotifier(s.cflow_interface.KillArgType)
