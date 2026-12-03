@@ -1,7 +1,7 @@
 # Playable Doom on the Efinix Ti375 C529
 
 This build runs the single-issue RV64 Lizard core, a 32 KiB four-way
-I-cache, and a 32 KiB two-way D-cache at **160 MHz**. Both D-cache ways
+I-cache, and a 32 KiB two-way D-cache at **163 MHz nominal**. Both D-cache ways
 are read in parallel for one-cycle load hits when the reply port is free.
 It uses the board's hard LPDDR4x controller with 64-byte memory transfers
 and the Efinix ADV7511 HDMI daughter card
@@ -48,11 +48,15 @@ four-entry RAS uses BRAM checkpoints. The core gives the oldest ready
 memory queue slot priority and can retire two instructions when they
 free at most one physical register.
 
-The build defaults to seed 23, four route threads, a 6.061 ns routing
-constraint, and 164 MHz timing signoff. If the route misses the tighter
-constraint, Efinity checks the routed image against `SIGNOFF_MHZ` before
-exporting the JTAG image. This check includes the 74.25 MHz HDMI timing
-relationships. The board PLL drives the core and AXI port at 160 MHz.
+The board build uses integer dividers on a separate AXI PLL. Efinity
+reports **162.9978 MHz** for the core and AXI clock. The DDR PHY and HDMI
+pixel clocks run at 800 MHz and 74.25 MHz. The UART and guest timer use
+the selected board frequency.
+
+The build checks the generated PLL frequency and verifies setup and
+hold at `SIGNOFF_MHZ` before exporting the JTAG image. The default
+signoff clock is the selected board clock. Set `BOARD_MHZ=160` to use
+the 160 MHz clock configuration.
 
 Build outputs include `$out/efinity/outflow/ti375_doom_p1.bit`, its
 timing report, the payload manifest, and `$out/guest/game.bin`. Use a
@@ -84,8 +88,8 @@ make -C "$demo" sim BUILD="$out" DOOM_SRC="$DOOM_SRC" WAD="$WAD"
 ```
 
 Set `DIRECTION_PREDICTOR=gshare` for the 4,096-counter, 12-bit history
-direction predictor. This uses seed 13, four route threads and 160 MHz
-signoff by default.
+direction predictor. This uses seed 13, four route threads and the
+160 MHz board clock by default.
 The `PERCEPTRON_INDEX_BITS`, `PERCEPTRON_WEIGHT_BITS`,
 `PERCEPTRON_HISTORIES`, and `PERCEPTRON_THRESHOLD` variables tune the
 hashed perceptron. Use a separate build directory and qualify timing
@@ -137,7 +141,16 @@ python3 "$demo/controls.py" --port "$port"
 Use arrows or WASD to move and turn, Ctrl or F to fire, Space or E to
 use doors and switches, and Esc or Enter for the menu.
 
-## Qualified 160 MHz build
+## Timing and performance
+
+The 163 MHz P1 build (hashed perceptron, seed 23) routed at **164.393 MHz**.
+At 163 MHz signoff it had +0.052 ns core setup slack and +0.012 ns core
+hold slack. It used 80,848 XLRs (22.28%), 216 BRAMs (8.04%), and 23 DSPs
+(1.71%). The 28-workload RTL replay with DDR timing modeled at 163 MHz
+reached 0.868 geometric mean IPC, 0.824 Doom IPC, and 0.953 RV64
+Dhrystone IPC. Doom projects to 111.84 FPS at the generated board clock.
+
+### Reference 160 MHz builds
 
 | Configuration | Routed core Fmax | Setup slack at 160 MHz | Hold slack at 160 MHz | XLRs | BRAMs | DSPs |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -160,5 +173,4 @@ RV64 Dhrystone reached 0.953 IPC. The full guest boot, movement and
 The hard DDR pin map, controller settings, and DDR interface timing
 constraints are adapted from the MIT-licensed
 [Ti375 LPDDR4 example by Andrew Haas](https://github.com/drandyhaas/Ti375G529_projects/tree/7a0f55098fb467ff7d5682fc40a393627497a0ea/LPDDR4).
-The PHY clock is 800 MHz. The Lizard core and AXI port use 160 MHz.
 See [LICENSE-LPDDR4](LICENSE-LPDDR4).

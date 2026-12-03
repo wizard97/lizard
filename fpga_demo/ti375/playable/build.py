@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Build a timing-checked 160 MHz Ti375 P1 Doom JTAG image."""
+"""Build a timing-checked Ti375 P1 Doom JTAG image."""
 
 import argparse
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from tempfile import TemporaryDirectory
 
 from load import read_payload
@@ -18,6 +20,7 @@ sys.path.insert(0, str(HERE.parents[2]))
 from fpga_demo.ti375.build_efinity import stage_core, write_project
 
 TOP = "ti375_doom_p1"
+PT = "http://www.efinixinc.com/peri_design_db"
 PERIOD_NS = 6.25
 TWO_WAY_MAP_PERIOD_NS = 6.172840
 TWO_WAY_ROUTE_PERIOD_NS = 6.060606
@@ -25,6 +28,55 @@ TWO_WAY_SEED = 59
 BOARD_SOURCES = (f"{TOP}.sv", "ti375_axi_line.sv", "ti375_boot.sv", "ti375_uart.sv",
                  "pattern.sv", "ti375_game.sv", "ti375_doom_video.sv")
 TIMING_ROW = re.compile(r"^\s*(\S+)\s+(\S+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+\([RF]-[RF]\)\s*$", re.M)
+
+
+def configure_axi_pll(periphery):
+    def block(parent, tag, name):
+        return parent.find(f"{{{PT}}}{tag}[@name='{name}']")
+
+    tree = ET.parse(periphery)
+    plls = tree.getroot().find(f"{{{PT}}}pll_info")
+    ddr = block(plls, "pll", "pll_inst2")
+    reference = block(ddr, "comp_output_clock", "axi0_ACLK")
+    axi_clock = deepcopy(reference)
+    reference.set("name", "axi_ref_clk")
+    reference.set("out_divider", "61")
+    ddr.remove(reference)
+    ddr.insert(list(ddr).index(ddr.find(f"{{{PT}}}comp_prop")), reference)
+
+    # BL0 still supplies the 800 MHz DDR PHY clock. BL2 receives its
+    # 2400/61 MHz reference and uses integer feedback to reach 162.9977 MHz.
+    axi_pll = deepcopy(ddr)
+    for output in axi_pll.findall(f"{{{PT}}}comp_output_clock"):
+        axi_pll.remove(output)
+    axi_pll.attrib.update(name="axi_pll", pll_def="PLL_BL2", ref_clock_name="axi_pll_refclk",
+                          ref_clock_freq="39.3443", pre_divider="1", post_divider="1",
+                          reset_name="axi_pll_resetn", locked_name="axi_pll_lock")
+    axi_pll.find(f"{{{PT}}}adv_prop").attrib.update(
+        ref_clock_mode="core", feedback_clock_name="axi_pll_feedback")
+    params = axi_pll.find(f"{{{PT}}}gen_param")
+    params.remove(block(params, "param", "REFCLK"))
+    axi_clock.attrib.update(number="0", out_divider="21")
+    feedback = deepcopy(axi_clock)
+    feedback.attrib.update(name="axi_pll_feedback", number="1", out_divider="87")
+    insert_at = list(axi_pll).index(axi_pll.find(f"{{{PT}}}comp_prop"))
+    axi_pll.insert(insert_at, axi_clock)
+    axi_pll.insert(insert_at + 1, feedback)
+    plls.append(axi_pll)
+    ET.register_namespace("efxpt", PT)
+    ET.indent(tree, space="    ")
+    tree.write(periphery, encoding="utf-8", xml_declaration=True)
+
+
+def check_board_frequency(report, mhz):
+    frequency = re.search(
+        r"^Clock Pin Name[ \t]*:[ \t]*axi0_ACLK\n"
+        r"(?:[^\n]+\n)*?^Output Frequency[ \t]*:[ \t]*([\d.]+) MHz$",
+        report.read_text(), re.M)
+    # The integer PLL is 14 ppm below the nominal 163 MHz setting.
+    expected = 162.9978 if mhz == 163 else 160.0
+    if frequency is None or abs(float(frequency[1]) - expected) > 0.001:
+        raise RuntimeError(f"Expected the PLL to drive AXI at {mhz} MHz. See {report}")
 
 
 def check_timing(report, period_ns=PERIOD_NS):
@@ -126,7 +178,8 @@ def main():
     parser.add_argument("--writeback-queue", action="store_true")
     parser.add_argument("--second-miss-slot", action="store_true")
     parser.add_argument("--route-period-ns", type=float)
-    parser.add_argument("--signoff-mhz", type=int, default=160)
+    parser.add_argument("--board-mhz", type=int, choices=(160, 163), default=160)
+    parser.add_argument("--signoff-mhz", type=int)
     args = parser.parse_args()
     if args.writeback_queue and not args.stream_dcache:
         parser.error("--writeback-queue requires --stream-dcache")
@@ -134,9 +187,12 @@ def main():
         parser.error("--second-miss-slot requires --writeback-queue")
     if args.route_period_ns is not None and not 0 < args.route_period_ns <= PERIOD_NS:
         parser.error("--route-period-ns must be positive and at most 6.25")
-    if args.signoff_mhz < 160:
-        parser.error("--signoff-mhz must be at least the 160 MHz board clock")
-    signoff_period = 1000 / args.signoff_mhz
+    signoff_mhz = args.board_mhz if args.signoff_mhz is None else args.signoff_mhz
+    if signoff_mhz < args.board_mhz:
+        parser.error("--signoff-mhz must be at least the board clock")
+    board_period = 1000 / args.board_mhz
+    signoff_period = 1000 / signoff_mhz
+    separate_axi_pll = args.board_mhz == 163
     two_way = args.dcache_ways == 2
     map_threads = args.map_threads if args.map_threads is not None else (4 if two_way else 6)
     if min(map_threads, args.route_threads) < 1:
@@ -162,7 +218,7 @@ def main():
         stale.unlink(missing_ok=True)
 
     seed = args.seed if args.seed is not None else (TWO_WAY_SEED if two_way else 23)
-    route_period = TWO_WAY_ROUTE_PERIOD_NS if two_way else PERIOD_NS
+    route_period = TWO_WAY_ROUTE_PERIOD_NS if two_way else board_period
     if args.route_period_ns is not None:
         route_period = args.route_period_ns
     stage_core(args.proc.resolve(), target, 4, 6, True, dcache_ways=args.dcache_ways)
@@ -181,12 +237,20 @@ def main():
         for name in ("lizard_cached.sv", "lizard_dcache.sv", "ti375_game.sv", "ti375_axi_line.sv"):
             source = target / name
             source.write_text(top_flags + source.read_text())
-    # The PLL remains at 160 MHz. Give the router a tighter setup target
-    # for the two-way build to reproduce the qualified placement.
     sdc = HERE / f"{TOP}.sdc"
-    map_period = TWO_WAY_MAP_PERIOD_NS if two_way else PERIOD_NS
-    (target / sdc.name).write_text(core_constraints(sdc, map_period))
+    map_period = TWO_WAY_MAP_PERIOD_NS if two_way and not separate_axi_pll else board_period
+    map_constraints = core_constraints(sdc, map_period)
+    route_constraints = core_constraints(sdc, route_period)
     top = (HERE / f"{TOP}.sv").read_text()
+    if separate_axi_pll:
+        configure_axi_pll(target / f"{TOP}.peri.xml")
+        top = "`define LIZARD_TI375_AXI_PLL\n" + top
+        map_constraints = map_constraints.replace("cfg_done ddr_pll_lock uart_rx",
+                                                  "cfg_done ddr_pll_lock axi_pll_lock uart_rx")
+        route_constraints = route_constraints.replace("cfg_done ddr_pll_lock uart_rx",
+                                                      "cfg_done ddr_pll_lock axi_pll_lock uart_rx")
+    (target / sdc.name).write_text(map_constraints)
+    top = top.replace("CPU_MHZ=160", f"CPU_MHZ={args.board_mhz}")
     game_lines = (manifest["game_bytes"] + 63) // 64
     top, count = re.subn(r"\bGAME_LINES=\d+", f"GAME_LINES={game_lines}", top)
     if count != 1:
@@ -199,8 +263,9 @@ def main():
     subprocess.run([*runner, "--flow", "map", "--map_opts", f"max_threads={map_threads}"],
                    cwd=target, check=True)
     if route_period != map_period:
-        (target / sdc.name).write_text(core_constraints(sdc, route_period))
+        (target / sdc.name).write_text(route_constraints)
     subprocess.run([*runner, "--flow", "interface"], cwd=target, check=True)
+    check_board_frequency(reports / f"{TOP}.pt.rpt", args.board_mhz)
     route_and_export(runner, target, efinity, args.route_threads, manifest, route_period, signoff_period)
 
 
