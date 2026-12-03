@@ -48,11 +48,11 @@ four-entry RAS uses BRAM checkpoints. The core gives the oldest ready
 memory queue slot priority and can retire two instructions when they
 free at most one physical register.
 
-The build defaults to seed 23, four route threads, and a 6.061 ns routing
-constraint. The PLL runs the core and AXI port at 160 MHz. If the routed
-image misses the tighter constraint, Efinity rechecks setup and hold at
-the board clock before exporting the JTAG image. This check includes
-the 74.25 MHz HDMI timing relationships.
+The build defaults to seed 23, four route threads, a 6.061 ns routing
+constraint, and 164 MHz timing signoff. If the route misses the tighter
+constraint, Efinity checks the routed image against `SIGNOFF_MHZ` before
+exporting the JTAG image. This check includes the 74.25 MHz HDMI timing
+relationships. The board PLL drives the core and AXI port at 160 MHz.
 
 Build outputs include `$out/efinity/outflow/ti375_doom_p1.bit`, its
 timing report, the payload manifest, and `$out/guest/game.bin`. Use a
@@ -84,7 +84,8 @@ make -C "$demo" sim BUILD="$out" DOOM_SRC="$DOOM_SRC" WAD="$WAD"
 ```
 
 Set `DIRECTION_PREDICTOR=gshare` for the 4,096-counter, 12-bit history
-direction predictor. This uses seed 13 and four route threads by default.
+direction predictor. This uses seed 13, four route threads and 160 MHz
+signoff by default.
 The `PERCEPTRON_INDEX_BITS`, `PERCEPTRON_WEIGHT_BITS`,
 `PERCEPTRON_HISTORIES`, and `PERCEPTRON_THRESHOLD` variables tune the
 hashed perceptron. Use a separate build directory and qualify timing
@@ -147,7 +148,8 @@ use doors and switches, and Esc or Enter for the menu.
 The victim metadata uses two mirrored BRAMs so both tag lookup ports can
 read their set's replacement bit in parallel with the cache tags. Fills
 update both copies. The cache keeps the same replacement policy and hit
-latency.
+latency. The perceptron route has +0.037 ns setup slack and +0.008 ns
+hold slack at the 164 MHz signoff target.
 
 In the 28-workload RTL suite with DDR timing modeled at 160 MHz, the new
 build reached 0.868 geometric mean IPC, up from 0.856. The Doom replay
