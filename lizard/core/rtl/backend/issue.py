@@ -82,7 +82,8 @@ class Issue(Model):
                set_ordered=IssueOutOfOrder,
                prioritize_store_addresses=False,
                buffered_load_forwarding=False,
-               types=DEFAULT_BACKEND_TYPES):
+               types=DEFAULT_BACKEND_TYPES,
+               prioritize_oldest_memory_slot=False):
 
     UseInterface(s, interface)
     s.NumPregs = num_pregs
@@ -142,7 +143,8 @@ class Issue(Model):
         num_slots,
         registered_credit=registered_credit,
         prioritize_ordered=prioritize_store_addresses,
-        bypass_last_notification=buffered_load_forwarding)
+        bypass_last_notification=buffered_load_forwarding,
+        prioritize_oldest_slot=prioritize_oldest_memory_slot)
 
     # Connect up ordered module
     s.set_ordered = set_ordered(types)

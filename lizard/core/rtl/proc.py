@@ -261,7 +261,8 @@ class Proc(Model):
         set_ordered=IssueOrderedStores,
         types=types,
         prioritize_store_addresses=config.prioritize_store_addresses,
-        buffered_load_forwarding=config.buffered_load_forwarding)
+        buffered_load_forwarding=config.buffered_load_forwarding,
+        prioritize_oldest_memory_slot=config.prioritize_oldest_memory_slot)
     s.connect_m(s.io_issue.kill_notify, s.kill_notifier.kill_notify)
     s.connect_m(s.issue_selector.mem_peek, s.io_issue.in_peek)
     s.connect_m(s.issue_selector.mem_take, s.io_issue.in_take)
