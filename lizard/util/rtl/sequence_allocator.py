@@ -47,7 +47,7 @@ class SequenceAllocatorInterface(Interface):
 
 class SequenceAllocator(Model):
 
-  def __init__(s, interface):
+  def __init__(s, interface, dual_retire=False):
     UseInterface(s, interface)
     seqidx_nbits = s.interface.SeqIdxNbits
     max_entries = 1 << seqidx_nbits
@@ -90,10 +90,24 @@ class SequenceAllocator(Model):
         s.tail_next.v = s.rollback_idx + 1
       s.tail.write_data.v = s.tail_next.v
 
+    s.retire_two = Wire(1)
+    if dual_retire:
+      s.free_second = InPort(1)
+      s.has_second = OutPort(1)
+      s.connect(s.retire_two, s.free_second)
+
+      @s.combinational
+      def occupancy():
+        s.has_second.v = s.num.read_data > 1
+    else:
+      s.connect(s.retire_two, 0)
+
     @s.combinational
     def update_head():
       s.head_next.v = s.head.read_data + 1 if s.free_call else s.head.read_data
       s.head.write_call.v = s.free_call
+      if s.retire_two:
+        s.head_next.v = s.head.read_data + 2
       s.head.write_data.v = s.head_next
 
     s.head_tail_delta = Wire(seqidx_nbits)
@@ -110,6 +124,11 @@ class SequenceAllocator(Model):
         else:
           s.num.write_data.v = zext(s.head_tail_delta,
                                     seqp1)  # An exception clears everything
+      elif s.retire_two:
+        if s.allocate_call:
+          s.num.write_data.v = s.num.read_data - 1
+        else:
+          s.num.write_data.v = s.num.read_data - 2
       elif s.allocate_call ^ s.free_call:
         if s.allocate_call:
           s.num.write_data.v = s.num.read_data + 1

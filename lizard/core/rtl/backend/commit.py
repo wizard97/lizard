@@ -16,7 +16,7 @@ def CommitInterface():
 
 class Commit(Model):
 
-  def __init__(s, interface, rob_size):
+  def __init__(s, interface, rob_size, zero_tag=None):
     UseInterface(s, interface)
     s.SeqIdxNbits = WritebackMsg().hdr_seq.nbits
     s.SpecIdxNbits = WritebackMsg().hdr_spec.nbits
@@ -142,6 +142,23 @@ class Commit(Model):
         ),
     )
 
+    s.retire_two = Wire(1)
+    s.mapping = Wire(WritebackMsg())
+    if DUAL_RETIRE:
+      assert zero_tag is not None
+      s.can_pair = Wire(1)
+      s.head_updates_map = Wire(1)
+      s.second_updates_map = Wire(1)
+      s.enable_pair = InPort(1)
+      s.second_ready = InPort(1)
+      s.retired_second = OutPort(1)
+      s.connect(s.retire_two, s.retired_second)
+      s.retired_second_pc = OutPort(XLEN)
+      s.second_done = OutPort(1)
+      s.second_value = Wire(WritebackMsg())
+    else:
+      s.connect(s.retire_two, 0)
+
     if NATIVE_CORE:
       s.fence_done = InPort(1)
       s.fence_request = OutPort(1)
@@ -170,8 +187,32 @@ class Commit(Model):
 
     s.rob = ReorderBuffer(
         ReorderBufferInterface(WritebackMsg(), rob_size, s.SpecMaskNbits,
-                               s.interface.KillArgType), make_kill)
+                               s.interface.KillArgType), make_kill, DUAL_RETIRE)
     s.connect_m(s.rob.kill_notify, s.kill_notify)
+    if DUAL_RETIRE:
+      s.connect(s.second_value, s.rob.next_value)
+      s.connect(s.second_done, s.rob.next_done)
+      s.connect(s.rob.free_second, s.retire_two)
+
+      @s.combinational
+      def commit_pair():
+        # A destination of x0 uses the reserved tag and frees nothing.
+        s.head_updates_map.v = s.rob.peek_value.rd_val and s.rob.peek_value.rd != zero_tag
+        s.second_updates_map.v = s.second_value.rd_val and s.second_value.rd != zero_tag
+        s.can_pair.v = (
+            s.enable_pair and s.rob_remove and s.second_ready and s.second_done and
+            s.rob.peek_value.hdr_status == PipelineMsgStatus.PIPELINE_MSG_STATUS_VALID and
+            s.second_value.hdr_status == PipelineMsgStatus.PIPELINE_MSG_STATUS_VALID and
+            not s.rob.peek_value.hdr_is_store and not s.second_value.hdr_is_store and
+            not s.rob.peek_value.hdr_fence and not s.second_value.hdr_fence and
+            not s.rob.peek_value.hdr_replay and not s.second_value.hdr_replay)
+        s.retired_second_pc.v = s.second_value.hdr_pc
+        s.retire_two.v = s.can_pair and not (s.head_updates_map and s.second_updates_map)
+        s.mapping.v = s.rob.peek_value
+        if s.retire_two and s.second_updates_map:
+          s.mapping.v = s.second_value
+    else:
+      s.connect(s.mapping, s.rob.peek_value)
     # Connect head status check
     s.connect(s.rob.check_done_idx, s.cflow_get_head_seq)
 
@@ -232,10 +273,10 @@ class Commit(Model):
       # The head is ready to commit
       if s.rob_remove:
         if s.rob.peek_value.hdr_status == PipelineMsgStatus.PIPELINE_MSG_STATUS_VALID:
-          if s.rob.peek_value.rd_val:
+          if s.mapping.rd_val:
             s.dataflow_commit_call.v = 1
-            s.dataflow_commit_tag.v = s.rob.peek_value.rd
-            s.dataflow_commit_areg.v = s.rob.peek_value.areg_d
+            s.dataflow_commit_tag.v = s.mapping.rd
+            s.dataflow_commit_areg.v = s.mapping.areg_d
           s.dataflow_free_store_id_call[0].v = s.rob.peek_value.hdr_is_store
           s.dataflow_free_store_id_id_[0].v = s.rob.peek_value.hdr_store_id
 
@@ -321,6 +362,8 @@ class Commit(Model):
     def handle_mcycle_minstret():
       s.temp_mcycle_pymtl_broken.v = s.read_csr_value[1] + 1
       s.temp_minstret_pymtl_broken.v = s.read_csr_value[2] + 1
+      if s.retire_two:
+        s.temp_minstret_pymtl_broken.v = s.read_csr_value[2] + 2
 
     s.connect(s.write_csr_value[3], s.temp_mcycle_pymtl_broken)
     s.connect(s.write_csr_value[4], s.temp_minstret_pymtl_broken)

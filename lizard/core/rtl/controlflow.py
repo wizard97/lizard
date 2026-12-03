@@ -1,4 +1,5 @@
 from pymtl import *
+from lizard.config.general import DUAL_RETIRE
 
 from lizard.util.rtl.interface import Interface, UseInterface
 from lizard.util.rtl.method import MethodSpec
@@ -186,7 +187,18 @@ class ControlFlowManager(Model):
     s.pc_pred = AsynchronousRAM(
         AsynchronousRAMInterface(xlen, specmask_nbits, 1, 1, False))
 
-    s.seq = SequenceAllocator(SequenceAllocatorInterface(seqidx_nbits))
+    s.seq = SequenceAllocator(SequenceAllocatorInterface(seqidx_nbits), DUAL_RETIRE)
+    if DUAL_RETIRE:
+      s.commit_second = InPort(1)
+      s.commit_second_ready = OutPort(1)
+      s.rob_full = OutPort(1)
+      s.connect(s.seq.free_second, s.commit_second)
+
+      @s.combinational
+      def allow_commit_pair():
+        s.commit_second_ready.v = (s.seq.has_second and not s.serial.read_data and
+                                    not s.branch_redirect_)
+        s.rob_full.v = not s.seq.allocate_rdy
     # The redirect registers (needed for sync reset)
     s.reset_redirect_valid_ = Wire(1)
 

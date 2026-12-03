@@ -68,6 +68,7 @@ PRIORITIZE_STORE_ADDRESSES = False
 OLDEST_READY_MEMORY_SLOT = False
 # Enable only before elaborating a native compact-issue profile.
 ALU_ISSUE_TIME_WAKEUP = False
+DUAL_RETIRE = False
 BUFFERED_LOAD_FORWARDING = False
 EARLY_LOAD_WAKEUP = False
 # Zero disables store-to-load forwarding. Otherwise, addresses below

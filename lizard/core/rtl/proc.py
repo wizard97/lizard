@@ -160,6 +160,10 @@ class Proc(Model):
       s.data_fence_request = OutPort(1)
       s.instruction_invalidate = OutPort(1)
       s.retired = OutPort(1)
+      if DUAL_RETIRE:
+        s.enable_dual_retire = InPort(1)
+        s.retired_second = OutPort(1)
+        s.retired_second_pc = OutPort(XLEN)
       s.connect(s.mflow.core_turnover, s.core_turnover)
     s.connect_m(s.mb_recv_1, s.mflow.mb_recv)
     s.connect_m(s.mb_send_1, s.mflow.mb_send)
@@ -425,7 +429,7 @@ class Proc(Model):
 
     # Commit
     s.commit_interface = CommitInterface()
-    s.commit = Commit(s.commit_interface, ROB_SIZE)
+    s.commit = Commit(s.commit_interface, ROB_SIZE, s.dflow.ZERO_TAG)
     s.connect_m(s.commit.kill_notify, s.kill_notifier.kill_notify)
     s.connect_m(s.writeback.peek, s.commit.in_peek)
     s.connect_m(s.writeback.take, s.commit.in_take)
@@ -444,6 +448,12 @@ class Proc(Model):
       s.connect(s.data_fence_request, s.commit.fence_request)
       s.connect(s.instruction_invalidate, s.commit.btb_clear_call)
       s.connect(s.retired, s.commit.retired)
+      if DUAL_RETIRE:
+        s.connect(s.commit.second_ready, s.cflow.commit_second_ready)
+        s.connect(s.commit.enable_pair, s.enable_dual_retire)
+        s.connect(s.cflow.commit_second, s.commit.retired_second)
+        s.connect(s.retired_second, s.commit.retired_second)
+        s.connect(s.retired_second_pc, s.commit.retired_second_pc)
 
   def line_trace(s):
     return line_block.join([
