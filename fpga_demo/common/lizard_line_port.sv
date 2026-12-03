@@ -1,7 +1,9 @@
 // A line read issues one command and consumes eight ordered replies.
 // A line write carries eight data beats and receives one completion.
 // The first write beat uses WRITE_LINE; the other seven use WRITE_BEAT.
-module lizard_line_port (
+module lizard_line_port #(
+    parameter STREAM_READ = 0
+) (
     input wire clk, reset,
     input wire cache_call, cache_take,
     input wire [135:0] cache_request,
@@ -47,7 +49,8 @@ module lizard_line_port (
                 SCALAR_REPLY, WRITE_REPLY: if (cache_take) state <= IDLE;
                 READ_REPLY: if (cache_take) begin
                     beat <= beat + 1'b1;
-                    state <= (&beat) || memory_reply[68:67] != 0 ? IDLE : READ_NEXT;
+                    state <= (&beat) || memory_reply[68:67] != 0 ? IDLE :
+                             STREAM_READ ? READ_REPLY : READ_NEXT;
                 end
                 READ_NEXT: if (cache_call) state <= READ_REPLY;
                 WRITE_ACK: if (cache_take) begin

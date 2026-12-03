@@ -68,6 +68,18 @@ module lizard_cached #(
     , output wire [31:0] oracle_inst
     , output wire oracle_accept, oracle_flush
 `endif
+`ifdef LIZARD_DCACHE_WB_QUEUE
+    , output wire line_write_valid,
+    input wire line_write_ready, line_write_done, line_write_failed,
+    output wire [22:0] line_write_address,
+    output wire [511:0] line_write_data
+`endif
+`ifdef LIZARD_DCACHE_MISS_SLOT
+    , output wire line_read_valid,
+    input wire line_read_ready, line_read_done, line_read_failed,
+    output wire [22:0] line_read_address,
+    input wire [511:0] line_read_data
+`endif
 );
 `ifndef VERILATOR
     wire split_load_call, split_store_call;
@@ -113,6 +125,9 @@ module lizard_cached #(
 
 `ifdef LIZARD_NATIVE
     proc cpu (
+`ifdef LIZARD_DUAL_RETIRE
+        .enable_dual_retire(1'b1),
+`endif
         .split_data_enable(1'b1),
         .split_load_ready(real_load_ready),
         .split_store_ready(real_store_ready),
@@ -188,6 +203,16 @@ module lizard_cached #(
         .cache_bypass(data_bypass), .cache_refill(data_refill), .cache_writeback(data_writeback),
         .cache_fill_wait(data_fill_wait), .writeback_fault(data_writeback_fault),
         .hit_under_refill(data_hit_under_refill), .hit_under_writeback(data_hit_under_writeback)
+`ifdef LIZARD_DCACHE_WB_QUEUE
+        , .line_write_valid(line_write_valid), .line_write_ready(line_write_ready),
+        .line_write_done(line_write_done), .line_write_failed(line_write_failed),
+        .line_write_address(line_write_address), .line_write_data(line_write_data)
+`endif
+`ifdef LIZARD_DCACHE_MISS_SLOT
+        , .line_read_valid(line_read_valid), .line_read_ready(line_read_ready),
+        .line_read_done(line_read_done), .line_read_failed(line_read_failed),
+        .line_read_address(line_read_address), .line_read_data(line_read_data)
+`endif
 `ifdef VERILATOR
         , .inspect_address(inspect_address), .inspect_byte(inspect_byte)
 `endif
