@@ -80,6 +80,15 @@ Fences drain outstanding writes before completing.
 Run `make cache-check` for the directed AXI overlap, eviction alias,
 second miss, and fence tests.
 
+`SPLIT_DATA_PORTS=1` selects the native split core interface and lets
+the D-cache return load data and a store acknowledgment on the same
+edge. The cache holds each response until its own handshake completes.
+Use a separate `BUILD` directory and pass the same option to `bitstream`,
+`sim`, and `cache-check`. The shared reply is the timing-qualified default.
+Across the 28 matched replays, split replies improve geomean IPC by
+0.81%. Statemate uses 5.81% fewer cycles, portable Dhrystone uses 1.03%
+fewer, and Doom uses 0.42% fewer.
+
 To simulate the guest from boot through rendered frames and movement,
 and to check the 720p raster and framebuffer page flip, use Verilator 5.
 

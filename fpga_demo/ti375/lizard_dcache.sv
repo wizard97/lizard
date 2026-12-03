@@ -45,6 +45,10 @@ module lizard_dcache #(
     , input wire [ADDRESS_BITS-1:0] inspect_address,
     output wire [8:0] inspect_byte
 `endif
+`ifdef LIZARD_SPLIT_DATA_PORTS
+    , input wire store_ack_call,
+    output wire store_ack_ready
+`endif
 );
     localparam LINE_BITS = `LIZARD_DCACHE_LINE_BITS;
     localparam BEAT_BITS = LINE_BITS - 3;
@@ -211,6 +215,11 @@ module lizard_dcache #(
     wire [7:0] admit;
     reg [7:0] ld_eligible, st_eligible, ld_select, st_select;
     reg [7:0] reply_eligible, reply_select;
+`ifdef LIZARD_SPLIT_DATA_PORTS
+    reg [7:4] ack_eligible, ack_select, ack_owner;
+    assign store_ack_ready = |ack_owner;
+    wire store_ack_take = store_ack_ready && store_ack_call;
+`endif
     reg [75:0] next_reply;
     reg [7:0] reply_owner;
     reg buffered_reply_valid;
@@ -383,9 +392,17 @@ module lizard_dcache #(
                                      !(engine_locked && req_index[i] == active_index);
                 end
             end
+`ifdef LIZARD_SPLIT_DATA_PORTS
+            if (i >= 4)
+                ack_eligible[i] = occupied[i] && !acknowledged[i] && !ack_owner[i] &&
+                    (phase[i] == DONE || ordinary[i]);
+            reply_eligible[i] = i < 4 && occupied[i] && !acknowledged[i] &&
+                !(buffered_reply_valid && reply_owner[i]) && phase[i] == DONE;
+`else
             reply_eligible[i] = occupied[i] && !acknowledged[i] &&
                 !(buffered_reply_valid && reply_owner[i]) &&
                 (phase[i] == DONE || (i>=4 && ordinary[i]));
+`endif
         end
 
         next_reply = 0;
@@ -393,9 +410,16 @@ module lizard_dcache #(
             ld_select[i] = ld_eligible[i] && !(|(ld_eligible & predecessors[i]));
             st_select[i] = st_eligible[i] && !(|(st_eligible & predecessors[i]));
             reply_select[i] = reply_eligible[i] && !(|(reply_eligible & predecessors[i]));
+`ifdef LIZARD_SPLIT_DATA_PORTS
+            if (i >= 4)
+                ack_select[i] = ack_eligible[i] && !(|(ack_eligible & predecessors[i][7:4]));
+            if (reply_select[i])
+                next_reply = next_reply | completion[i];
+`else
             if (reply_select[i])
                 next_reply = next_reply | ((i>=4 && ordinary[i]) ?
                     reply(request[i], 0, 0) : completion[i]);
+`endif
         end
     end
 
@@ -525,6 +549,12 @@ module lizard_dcache #(
         else if (i==4) assign admit[i] = store_call && store_ready && free_slot[i];
         else assign admit[i] = store_call && store_ready && free_slot[i] && !(|free_slot[i-1:4]);
 
+`ifdef LIZARD_SPLIT_DATA_PORTS
+        wire ack_this_slot;
+        if (i>=4) assign ack_this_slot = store_ack_take && ack_owner[i];
+        else assign ack_this_slot = 0;
+`endif
+
         if (i>=4) begin
             always @(posedge clk)
                 if (admit[i])
@@ -546,7 +576,11 @@ module lizard_dcache #(
                 acknowledged[i] <= 0;
             end else begin
                 predecessors[i] <= predecessors[i] & ~admit;
-                if ((reply_take && reply_owner[i]) || (live_take && ld_probe_id == 3'(i)))
+                if (
+`ifdef LIZARD_SPLIT_DATA_PORTS
+                    ack_this_slot ||
+`endif
+                    (reply_take && reply_owner[i]) || (live_take && ld_probe_id == 3'(i)))
                     acknowledged[i] <= 1;
                 case (phase[i])
                     QUEUED: if (ld_select[i] || st_select[i])
@@ -595,7 +629,11 @@ module lizard_dcache #(
                         phase[i] <= DONE;
                         completion[i] <= engine_reply;
                     end
-                    DONE: if (acknowledged[i] || (reply_take && reply_owner[i]))
+                    DONE: if (
+`ifdef LIZARD_SPLIT_DATA_PORTS
+                        ack_this_slot ||
+`endif
+                        acknowledged[i] || (reply_take && reply_owner[i]))
                         phase[i] <= FREE;
                     default: ;
                 endcase
@@ -612,7 +650,14 @@ module lizard_dcache #(
             st_probe <= 0;
             buffered_reply_valid <= 0;
             reply_owner <= 0;
+`ifdef LIZARD_SPLIT_DATA_PORTS
+            ack_owner <= 0;
+`endif
         end else begin
+`ifdef LIZARD_SPLIT_DATA_PORTS
+            if (!store_ack_ready || store_ack_take)
+                ack_owner <= ack_select;
+`endif
             ld_pick <= |ld_select;
             st_pick <= |st_select;
             ld_pick_id <= {1'b0, ld_select[2] || ld_select[3], ld_select[1] || ld_select[3]};

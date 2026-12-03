@@ -10,6 +10,13 @@ VERILATOR ?= verilator
 JOBS ?= 2
 EFINITY_THREADS ?= 4
 PROFILE ?= baseline
+SPLIT_DATA_PORTS ?= 0
+ifeq ($(SPLIT_DATA_PORTS),1)
+DATA_PORT_ARGS := --split-data-ports
+DATA_PORT_RTL_FLAGS := -DLIZARD_SPLIT_DATA_PORTS
+else ifneq ($(SPLIT_DATA_PORTS),0)
+$(error SPLIT_DATA_PORTS must be 0 or 1)
+endif
 ifeq ($(PROFILE),baseline)
 CPU_ARGS ?= --predictor gshare-precompute --fast-btb-bits 8 --direction-bits 8 --history-bits 2 --history-capture-bits 5 --late-btb-bits 8 --ras-mode early-bram --store-load-forwarding
 PERIOD_NS ?= 6.239
@@ -58,12 +65,12 @@ $(OUT):
 	mkdir -p "$@"
 
 $(OUT)/configuration: FORCE | $(OUT)
-	@printf '%s\n' '$(PROFILE)|$(CPU_ARGS)|$(ICACHE_INDEX)|$(DCACHE_INDEX)|$(PERIOD_NS)|$(SEED)|$(EFINITY_THREADS)|$(ICACHE_WAYS)|$(ICACHE_LINE_BITS)|$(LINE_TRANSFERS)' > "$@.tmp"
+	@printf '%s\n' '$(PROFILE)|$(CPU_ARGS)|$(SPLIT_DATA_PORTS)|$(ICACHE_INDEX)|$(DCACHE_INDEX)|$(PERIOD_NS)|$(SEED)|$(EFINITY_THREADS)|$(ICACHE_WAYS)|$(ICACHE_LINE_BITS)|$(LINE_TRANSFERS)' > "$@.tmp"
 	@cmp -s "$@.tmp" "$@" && rm "$@.tmp" || mv "$@.tmp" "$@"
 
 $(OUT)/proc.sv: gen_rtl.py ../predictor_ram.py ../rtl_ports.py $(CPU_SRC) $(OUT)/configuration | $(OUT)
 	env -u PYTHONHOME PYTHONHASHSEED=0 PYTHONPATH="$(ROOT)$${PYTHONPATH:+:$$PYTHONPATH}" \
-		$(PYTHON2) gen_rtl.py --out "$@" --profile "$(PROFILE)" $(CPU_ARGS)
+		$(PYTHON2) gen_rtl.py --out "$@" --profile "$(PROFILE)" $(CPU_ARGS) $(DATA_PORT_ARGS)
 
 $(OUT)/efinity/outflow/$(TOP).hex: $(CORE) $(LINE_RTL) $(TOP).sv build_efinity.py Makefile
 	test -x "$(EFINITY_PYTHON)"
@@ -77,7 +84,7 @@ bitstream: $(OUT)/efinity/outflow/$(TOP).hex
 
 $(OUT)/core-sim/Vcore_test: core_test.sv $(CORE) Makefile
 	env -u PYTHONHOME -u PYTHONPATH $(VERILATOR) --binary --timing --assert -j $(JOBS) \
-		-Wno-fatal -Wno-USEBEFOREDECL -DLIZARD_NATIVE $(ICACHE_FLAGS) $(CORE_CACHE_FLAGS) --top-module core_test \
+		-Wno-fatal -Wno-USEBEFOREDECL -DLIZARD_NATIVE $(ICACHE_FLAGS) $(CORE_CACHE_FLAGS) $(DATA_PORT_RTL_FLAGS) --top-module core_test \
 		-GICACHE_INDEX_BITS="$(ICACHE_INDEX)" -GDCACHE_INDEX_BITS="$(DCACHE_INDEX)" \
 		--Mdir "$(OUT)/core-sim" $(CORE) core_test.sv
 

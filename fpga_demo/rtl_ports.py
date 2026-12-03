@@ -17,17 +17,12 @@ def replace_line(rtl, pattern, replacement):
     return result
 
 
-def add_board_ports(rtl):
+def add_split_request_ports(rtl):
     # Reuse the existing LSU tag allocation and shared receive path. The board
     # supplies independent ready signals for loads and committed stores.
     ports = """    input wire split_data_enable, split_load_ready, split_store_ready,
     output wire split_load_call, split_store_call,
     output wire [135:0] split_load_request, split_store_request,
-  input wire oracle_enable,
-  input wire [63:0] oracle_target,
-  output wire [63:0] oracle_pc,
-  output wire [31:0] oracle_inst,
-  output wire oracle_accept, oracle_flush,
 """
     rtl = replace_exact(rtl, "module proc\n(\n", "module proc\n(\n" + ports)
     line = "  input  logic [   0:0] mb_send_rdy,\n"
@@ -45,10 +40,21 @@ def add_board_ports(rtl):
   assign split_load_request = {4'd0, mflow$send_load_tag[0], mem$send_load_addr,
                                mem$send_load_size[2:0], 63'd0, mflow$send_load_tag[1]};
   assign split_store_request = mflow$mb_send_msg;""")
-    rtl = replace_line(rtl, r"^  assign mb_send_1_call += mflow\$mb_send_call;$",
+    return replace_line(rtl, r"^  assign mb_send_1_call += mflow\$mb_send_call;$",
                         "  assign mb_send_1_call = !split_data_enable && mflow$mb_send_call;")
 
+
+def add_board_ports(rtl, split_data_ports=False):
     # Replay instrumentation is tied off in the Efinity wrapper.
+    ports = """  input wire oracle_enable,
+  input wire [63:0] oracle_target,
+  output wire [63:0] oracle_pc,
+  output wire [31:0] oracle_inst,
+  output wire oracle_accept, oracle_flush,
+"""
+    rtl = replace_exact(rtl, "module proc\n(\n", "module proc\n(\n" + ports)
+    if not split_data_ports:
+        rtl = add_split_request_ports(rtl)
     rtl = replace_exact(rtl, "= btb$read_valid;", "= oracle_enable || btb$read_valid;")
     return replace_exact(rtl, "= btb$read_value;", """= oracle_enable ? oracle_target : btb$read_value;
   assign oracle_pc = fetch$btb_read_key;

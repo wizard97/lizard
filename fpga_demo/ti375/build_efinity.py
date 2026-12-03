@@ -87,12 +87,16 @@ def stage_core(proc, out_dir, icache_ways, icache_line_bits, line_transfers, dca
     sources = CORE_SOURCES + ("lizard_line_port.sv",) if line_transfers else CORE_SOURCES
     rtl = proc.read_text()
     dual_retire = re.search(r"(?m)^\s*input\s+logic\b[^,\n]*\benable_dual_retire,", rtl)
+    split_data_ports = 'mb_recv_store_rdy' in rtl
+    split_flag = "`define LIZARD_SPLIT_DATA_PORTS\n" if split_data_ports else ""
     for name in sources:
         if name == "proc.sv":
             # Efinity rejects bit-selects applied to a packed vector slice.
             # Select the same bit directly for the two generated load-tag fields.
-            rtl = rtl.replace("mb_recv_msg[(71)-1:69][0]", "mb_recv_msg[69]")
-            rtl = rtl.replace("mb_send_msg[(64)-1:0][0]", "mb_send_msg[0]")
+            for port in ("mb_recv_msg", "mb_recv_load_msg"):
+                rtl = rtl.replace(f"{port}[(71)-1:69][0]", f"{port}[69]")
+            for port in ("mb_send_msg", "mb_send_load_msg"):
+                rtl = rtl.replace(f"{port}[(64)-1:0][0]", f"{port}[0]")
             # PyMTL emits a backwards bridge for the two statically
             # driven entries of the mixed combinational next_crossed array.
             for index in re.findall(r"^  assign next_crossed\$(\d+) = (?!next_crossed\[).+;$", rtl, re.M):
@@ -105,7 +109,7 @@ def stage_core(proc, out_dir, icache_ways, icache_line_bits, line_transfers, dca
                 rtl = '`define LIZARD_EFX_PREDICTOR_RAM\n' + rtl
             (out_dir / name).write_text(rtl)
         elif name == "lizard_dcache.sv":
-            config = "`define LIZARD_EFX_BANKS\n"
+            config = "`define LIZARD_EFX_BANKS\n" + split_flag
             if line_transfers:
                 config += "`define LIZARD_DCACHE_LINE_BITS 6\n"
             if dcache_ways != 1:
@@ -114,7 +118,7 @@ def stage_core(proc, out_dir, icache_ways, icache_line_bits, line_transfers, dca
         elif name == "lizard_line_port.sv":
             shutil.copyfile(source_dir.parent / "common" / name, out_dir / name)
         elif name == "lizard_cached.sv":
-            config = "`define LIZARD_NATIVE\n"
+            config = "`define LIZARD_NATIVE\n" + split_flag
             if dual_retire:
                 config += "`define LIZARD_DUAL_RETIRE\n"
             (out_dir / name).write_text(config + (source_dir / name).read_text())
