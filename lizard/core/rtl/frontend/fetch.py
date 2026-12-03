@@ -103,7 +103,10 @@ class Fetch(Model):
       s.late_is_conditional = Wire(1)
       s.late_is_jal = Wire(1)
       s.late_is_jalr = Wire(1)
-      s.late_candidate = Wire(1)
+      if LATE_DIRECTION_PREDICTOR == 'hashed-perceptron':
+        s.late_disagrees = Wire(1)
+      else:
+        s.late_candidate = Wire(1)
       s.direct_jumps = Wire(1)
       s.relative_target = Wire(xlen)
       s.relative_fallthrough = Wire(xlen)
@@ -136,28 +139,55 @@ class Fetch(Model):
           s.relative_target.v = s.fetch_msg.read_data.hdr_pc + s.late_immediate.decode_imm
           s.relative_fallthrough.v = s.fetch_msg.read_data.hdr_pc + ilen_bytes
 
-      @s.combinational
-      def check_late_prediction():
-        s.late_is_conditional.v = s.late_inst[0:7] == 0x63
-        s.late_is_jal.v = s.late_inst[0:7] == 0x6f
-        s.late_is_jalr.v = s.late_inst[0:7] == 0x67 and s.late_inst[12:15] == 0
-        s.late_candidate.v = 0
-        s.late_successor.v = s.fetch_msg.read_data.pc_succ
-        if s.late_is_conditional and s.late_direction_valid:
-          s.late_candidate.v = 1
-          if s.late_taken:
+      if LATE_DIRECTION_PREDICTOR == 'hashed-perceptron':
+        @s.combinational
+        def check_late_prediction():
+          s.late_is_conditional.v = s.late_inst[0:7] == 0x63
+          s.late_is_jal.v = s.late_inst[0:7] == 0x6f
+          s.late_is_jalr.v = s.late_inst[0:7] == 0x67 and s.late_inst[12:15] == 0
+          s.late_disagrees.v = 0
+          s.late_successor.v = s.fetch_msg.read_data.pc_succ
+          relative_differs = s.relative_target != s.fetch_msg.read_data.pc_succ
+          fallthrough_differs = s.relative_fallthrough != s.fetch_msg.read_data.pc_succ
+          indirect_differs = s.late_target != s.fetch_msg.read_data.pc_succ
+          if s.late_is_conditional and s.late_direction_valid:
+            if s.late_taken:
+              s.late_successor.v = s.relative_target
+              s.late_disagrees.v = relative_differs
+            else:
+              s.late_successor.v = s.relative_fallthrough
+              s.late_disagrees.v = fallthrough_differs
+          elif s.late_is_jal and s.direct_jumps:
             s.late_successor.v = s.relative_target
-          else:
-            s.late_successor.v = s.relative_fallthrough
-        elif s.late_is_jal and s.direct_jumps:
-          s.late_candidate.v = 1
-          s.late_successor.v = s.relative_target
-        elif (s.late_is_jal or s.late_is_jalr) and s.late_target_valid and not s.late_ras_used:
-          s.late_candidate.v = 1
-          s.late_successor.v = s.late_target
-        s.late_redirect.v = (s.late_pending and s.fetch_val.read_data and
-                             not s.check_redirect_redirect and s.late_candidate and
-                             s.late_successor != s.fetch_msg.read_data.pc_succ)
+            s.late_disagrees.v = relative_differs
+          elif (s.late_is_jal or s.late_is_jalr) and s.late_target_valid and not s.late_ras_used:
+            s.late_successor.v = s.late_target
+            s.late_disagrees.v = indirect_differs
+          s.late_redirect.v = (s.late_pending and s.fetch_val.read_data and
+                               not s.check_redirect_redirect and s.late_disagrees)
+      else:
+        @s.combinational
+        def check_late_prediction():
+          s.late_is_conditional.v = s.late_inst[0:7] == 0x63
+          s.late_is_jal.v = s.late_inst[0:7] == 0x6f
+          s.late_is_jalr.v = s.late_inst[0:7] == 0x67 and s.late_inst[12:15] == 0
+          s.late_candidate.v = 0
+          s.late_successor.v = s.fetch_msg.read_data.pc_succ
+          if s.late_is_conditional and s.late_direction_valid:
+            s.late_candidate.v = 1
+            if s.late_taken:
+              s.late_successor.v = s.relative_target
+            else:
+              s.late_successor.v = s.relative_fallthrough
+          elif s.late_is_jal and s.direct_jumps:
+            s.late_candidate.v = 1
+            s.late_successor.v = s.relative_target
+          elif (s.late_is_jal or s.late_is_jalr) and s.late_target_valid and not s.late_ras_used:
+            s.late_candidate.v = 1
+            s.late_successor.v = s.late_target
+          s.late_redirect.v = (s.late_pending and s.fetch_val.read_data and
+                               not s.check_redirect_redirect and s.late_candidate and
+                               s.late_successor != s.fetch_msg.read_data.pc_succ)
 
       @s.combinational
       def route_late_prediction():

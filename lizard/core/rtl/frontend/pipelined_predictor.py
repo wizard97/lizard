@@ -1,6 +1,10 @@
 from pymtl import *
-from lizard.config.general import ILEN, XLEN
+from lizard.config.general import (
+    ILEN, XLEN, LATE_DIRECTION_PREDICTOR, PERCEPTRON_INDEX_BITS,
+    PERCEPTRON_WEIGHT_BITS, PERCEPTRON_HISTORIES, PERCEPTRON_THRESHOLD,
+    PERCEPTRON_CLEAR_BITS)
 from lizard.core.rtl.frontend.branch_predictor import ReturnAddressStack
+from lizard.core.rtl.frontend.hashed_perceptron import HashedPerceptronPredictor
 from lizard.util.rtl.interface import UseInterface
 from lizard.util.rtl.sync_ram import SynchronousRAM, SynchronousRAMInterface
 
@@ -303,8 +307,15 @@ class PipelinedBranchPredictor(Model):
     s.connect(s.late_target, s.late_jump_target)
 
     if direction_bits:
-      s.direction = LateDirectionPredictor(direction_bits, history_bits,
-                                           capture_bits, address_bits)
+      if LATE_DIRECTION_PREDICTOR == 'hashed-perceptron':
+        s.direction = HashedPerceptronPredictor(
+            PredictorRAM, PERCEPTRON_INDEX_BITS, PERCEPTRON_WEIGHT_BITS,
+            PERCEPTRON_HISTORIES, PERCEPTRON_THRESHOLD, capture_bits,
+            address_bits, PERCEPTRON_CLEAR_BITS)
+      else:
+        assert LATE_DIRECTION_PREDICTOR == 'gshare'
+        s.direction = LateDirectionPredictor(direction_bits, history_bits,
+                                             capture_bits, address_bits)
       s.connect(s.direction.read_pc, s.read_key)
       s.connect(s.direction.read_accept, s.read_accept)
       s.connect(s.direction.read_conditional, s.read_conditional)

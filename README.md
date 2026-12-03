@@ -244,6 +244,14 @@ addresses below 8 MiB contain normal cacheable RAM. The value defaults to
 zero, which disables forwarding. An aligned load forwards when its youngest
 older overlapping store covers every requested byte and has data ready.
 
+For a pipelined frontend with late direction prediction,
+`LATE_DIRECTION_PREDICTOR` selects `gshare` or `hashed-perceptron`.
+The perceptron uses one synchronous weight table per history length in
+`PERCEPTRON_HISTORIES`. Use `PERCEPTRON_INDEX_BITS` to select the number
+of rows per bank, `PERCEPTRON_WEIGHT_BITS` to set the signed weight width,
+and `PERCEPTRON_THRESHOLD` to set the low-confidence training threshold.
+Set these before elaborating the core.
+
 More detailed parameters can be found in the actual arguments passed
 in the constructors to instantiate the modules that make up the processor.
 The top level module that connects everything together can be found in
