@@ -2,7 +2,7 @@
 
 from pymtl import *
 from lizard.config.general import XLEN
-from lizard.core.rtl.frontend.branch_predictor.bimodal_btb import CombinationalBimodalBTB
+from lizard.core.rtl.frontend.branch_predictor.bimodal_btb import BimodelBtb
 from lizard.core.rtl.frontend.branch_predictor.interface import BranchKind, BranchPredictorInterface
 from lizard.core.rtl.frontend.branch_predictor.jump_target_buffer import PipelinedTargetBuffer
 from lizard.core.rtl.frontend.branch_predictor.direction_predictor import PipelinedGShare
@@ -21,9 +21,12 @@ class PipelinedBranchPredictor(Model):
 
   def __init__(s, target_bits, direction_bits, history_bits, ras_depth,
                snapshot_bits, capture_bits, jump_target_index_bits, raw_index=False,
-               address_bits=23, indirect_targets_only=False, ras_bram=False):
-    UseInterface(s, BranchPredictorInterface(True, indirect_targets_only))
-    s.btb = CombinationalBimodalBTB(target_bits, address_bits, raw_index)
+               address_bits=23, indirect_targets_only=False, ras_bram=False,
+               parallel_btb=False):
+    UseInterface(s, BranchPredictorInterface(True, indirect_targets_only, parallel_btb))
+    s.btb = BimodelBtb(target_bits, address_bits, raw_index, parallel_btb)
+    if parallel_btb:
+      s.connect_m(s.btb.request_fetch_prediction, s.request_fetch_prediction)
     s.connect(s.btb.predict_target_pc, s.predict_target_pc)
     s.connect(s.btb.record_outcome_pc, s.report_resolved_branch_pc)
     s.connect(s.btb.record_outcome_target, s.report_resolved_branch_target)

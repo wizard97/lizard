@@ -4,6 +4,7 @@ import attr as _attr
 
 from pymtl import *
 from lizard.bitutil import clog2
+from lizard.core.rtl.frontend.branch_predictor.config import PredictorMode as _PredictorMode
 from lizard.core.rtl.memoryflow import StoreForwardingMode as _StoreForwardingMode
 
 XLEN = 64
@@ -50,17 +51,6 @@ DEFAULT_FAST_BTB_INDEX_BITS = 7
 DEFAULT_JUMP_TARGET_INDEX_BITS = 10
 
 
-class PredictorMode(_Enum):
-  """Select the fast predictor and its optional late correction."""
-
-  BASELINE = 'baseline'
-  FAST = 'fast'
-  GSHARE = 'gshare'
-  GSHARE_BTB = 'gshare-btb'
-  GSHARE_DIRECT = 'gshare-direct'
-  GSHARE_PRECOMPUTE = 'gshare-precompute'
-
-
 @_attr.s(frozen=True)
 class ProcConfig(object):
   """Select per-core options at elaboration time.
@@ -105,7 +95,10 @@ class ProcConfig(object):
   enable_btb = _attr.ib(default=DEFAULT_ENABLE_BTB)
 
   # Select the staged predictor and its redirect policy.
-  predictor_mode = _attr.ib(default=PredictorMode.BASELINE)
+  predictor_mode = _attr.ib(default=_PredictorMode.SINGLE_CYCLE)
+
+  # Start the fast target lookup on the I-cache request cycle.
+  parallel_btb = _attr.ib(default=False)
 
   # Log2 of the number of entries in the fast bimodal BTB.
   fast_btb_index_bits = _attr.ib(default=DEFAULT_FAST_BTB_INDEX_BITS)
