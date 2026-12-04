@@ -12,7 +12,7 @@ import attr
 from pymtl.tools.translation import verilog
 
 from lizard.config import general
-from lizard.core.rtl.frontend.branch_predictor.config import PredictorMode
+from lizard.core.rtl.frontend.branch_predictor.config import DirectionPredictorMode, PredictorMode
 from lizard.core.rtl.memoryflow import StoreForwardingMode
 
 
@@ -123,6 +123,15 @@ load_forwarding.add_argument('--no-buffered-load-forwarding',
 parser.add_argument('--predictor', dest='predictor_mode',
                     choices=[mode.value for mode in PredictorMode],
                     help='select the frontend prediction and correction policy')
+parser.add_argument('--direction-predictor',
+                    choices=[mode.value for mode in DirectionPredictorMode],
+                    help='select the algorithm for pipelined direction prediction')
+parser.add_argument('--perceptron-lookahead', action='store_true')
+parser.add_argument('--perceptron-index-bits', type=int, choices=range(1, 13))
+parser.add_argument('--perceptron-weight-bits', type=int, choices=range(2, 17))
+parser.add_argument('--perceptron-histories',
+                    type=lambda value: tuple(int(length) for length in value.split(',')))
+parser.add_argument('--perceptron-threshold', type=int)
 parser.add_argument('--fast-btb-bits', dest='fast_btb_index_bits', type=int, choices=range(1, 11))
 parser.add_argument('--fast-btb-raw-index', action='store_true')
 parser.add_argument('--jump-target-bits', dest='jump_target_index_bits', type=int, choices=range(0, 11))
@@ -145,6 +154,8 @@ parser.add_argument('--multiply-stages', type=int, choices=(1, 2, 4))
 overrides = vars(parser.parse_args())
 if 'predictor_mode' in overrides:
     overrides['predictor_mode'] = PredictorMode(overrides['predictor_mode'])
+if 'direction_predictor' in overrides:
+    overrides['direction_predictor'] = DirectionPredictorMode(overrides['direction_predictor'])
 if 'store_forwarding_mode' in overrides:
     overrides['store_forwarding_mode'] = StoreForwardingMode(
         overrides['store_forwarding_mode'])
@@ -156,6 +167,17 @@ if (config.integer_issue_slots < 2 or config.memory_issue_slots < 2 or
     parser.error('Use at least two slots per queue and a power-of-two ROB.')
 if config.parallel_btb and config.predictor_mode is PredictorMode.SINGLE_CYCLE:
     parser.error('The parallel BTB requires a pipelined predictor mode.')
+if config.direction_predictor is DirectionPredictorMode.HASHED_PERCEPTRON:
+    if (config.predictor_mode in (PredictorMode.SINGLE_CYCLE, PredictorMode.FAST_BTB) or
+            not config.direction_index_bits):
+        parser.error('The hashed perceptron requires a pipelined direction predictor.')
+    if (len(config.perceptron_histories) < 2 or min(config.perceptron_histories) < 0 or
+            max(config.perceptron_histories) < 2 or config.perceptron_threshold < 0):
+        parser.error('Use at least two perceptron history lengths and a nonnegative threshold.')
+if config.perceptron_lookahead and (
+        not config.parallel_btb or
+        config.direction_predictor is not DirectionPredictorMode.HASHED_PERCEPTRON):
+    parser.error('Perceptron lookahead requires the hashed predictor and the parallel BTB.')
 if config.prioritize_oldest_memory_slot and not config.prioritize_store_addresses:
     parser.error('Oldest-slot priority requires --prioritize-store-addresses.')
 if config.physical_registers < 33:
@@ -165,7 +187,7 @@ if not (1 <= config.btb_index_bits <= 12 and 0 <= config.direction_index_bits <=
         0 <= config.history_capture_bits <= config.direction_index_bits and
         int(bool(config.ras_depth)) <= config.ras_snapshot_bits <= 10):
     parser.error('Invalid branch predictor widths.')
-if config.predictor_mode not in (PredictorMode.SINGLE_CYCLE, PredictorMode.FAST_BTB) and (
+if (config.predictor_mode not in (PredictorMode.SINGLE_CYCLE, PredictorMode.FAST_BTB) and
         config.direction_index_bits > 10):
     parser.error('The pipelined direction predictor supports at most 10 index bits.')
 if not (1 <= config.store_credits <= config.store_queue_size and

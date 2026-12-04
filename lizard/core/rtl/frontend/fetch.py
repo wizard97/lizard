@@ -1,3 +1,5 @@
+"""Issue instruction reads, buffer responses, and select the next fetch PC."""
+
 from pymtl import *
 from lizard.util.rtl.interface import UseInterface
 from lizard.util.rtl.method import MethodSpec
@@ -15,18 +17,25 @@ from lizard.util.rtl.pipeline_stage import PipelineStageInterface
 
 
 def FetchInterface():
+  """Expose the buffered instruction through the pipeline-stage methods."""
   return PipelineStageInterface(FetchMsg(), None)
 
 
 class Fetch(Model):
+  """Coordinate I-cache handshakes, predictor corrections, and redirects.
+
+  Hold one accepted instruction for decode. A redirect discards an older
+  outstanding fetch and saves the new PC until another request can start.
+  """
 
   def __init__(s, fetch_interface, MemMsg, enable_btb,
-               predictor_mode=PredictorMode.SINGLE_CYCLE, parallel_btb=False):
+               predictor_mode=PredictorMode.SINGLE_CYCLE, precompare_direction=False,
+               parallel_btb=False):
     UseInterface(s, fetch_interface)
     s.MemMsg = MemMsg
     xlen = XLEN
     ilen = ILEN
-    ilen_bytes = ilen / 8
+    ilen_bytes = ILEN_BYTES
     pipelined = predictor_mode is not PredictorMode.SINGLE_CYCLE
     precompute_targets = int(predictor_mode is PredictorMode.PIPELINED_PRECOMPUTED_TARGETS)
     predictor_interface = BranchPredictorInterface(pipelined, precompute_targets, parallel_btb)
@@ -94,7 +103,7 @@ class Fetch(Model):
 
       @s.combinational
       def request_fetch_prediction():
-        # Repeat the current read while its instruction response is held.
+        # The next PC goes to both SRAMs, even if this edge repeats a held read.
         s.request_fetch_prediction_pc.v = (s.pc.write_data if s.advance_f0
                                              else s.pc.read_data)
 
@@ -152,28 +161,64 @@ class Fetch(Model):
           s.relative_target.v = s.fetch_msg.read_data.hdr_pc + s.branch_imm_decoder.decode_imm
           s.relative_fallthrough.v = s.fetch_msg.read_data.hdr_pc + ilen_bytes
 
-      @s.combinational
-      def select_correction():
-        s.is_conditional_branch.v = s.accepted_inst[0:7] == 0x63
-        s.is_jal.v = s.accepted_inst[0:7] == 0x6f
-        s.is_jalr.v = s.accepted_inst[0:7] == 0x67 and s.accepted_inst[12:15] == 0
-        s.correction_valid.v = 0
-        s.candidate_successor.v = s.fetch_msg.read_data.pc_succ
-        if s.is_conditional_branch and s.read_prediction_direction_valid:
-          s.correction_valid.v = 1
-          s.candidate_successor.v = (
-              s.relative_target if s.read_prediction_taken else s.relative_fallthrough)
-        elif s.is_jal and precompute_targets:
-          s.correction_valid.v = 1
-          s.candidate_successor.v = s.relative_target
-        elif ((s.is_jal or s.is_jalr) and
-              s.read_prediction_target_valid and not s.read_prediction_ras_used):
-          s.correction_valid.v = 1
-          s.candidate_successor.v = s.read_prediction_target
-        s.predictor_redirect.v = (
-            enable_btb and s.accepted_last_cycle.read_data and s.fetch_val.read_data and
-            not s.check_redirect_redirect and s.correction_valid and
-            s.candidate_successor != s.fetch_msg.read_data.pc_succ)
+      if precompare_direction:
+
+        # Instruction fields from the RV64I encoding used by this frontend.
+        opcode_end = 7
+        funct3_start, funct3_end = 12, 15
+        branch_opcode, jal_opcode, jalr_opcode = 0x63, 0x6f, 0x67
+        jalr_funct3 = 0
+
+        @s.combinational
+        def select_correction():
+          s.is_conditional_branch.v = s.accepted_inst[0:opcode_end] == branch_opcode
+          s.is_jal.v = s.accepted_inst[0:opcode_end] == jal_opcode
+          s.is_jalr.v = (s.accepted_inst[0:opcode_end] == jalr_opcode and
+                         s.accepted_inst[funct3_start:funct3_end] == jalr_funct3)
+          s.correction_valid.v = 0
+          s.candidate_successor.v = s.fetch_msg.read_data.pc_succ
+          # Compare successors before the perceptron sum selects direction.
+          target_differs = s.relative_target != s.fetch_msg.read_data.pc_succ
+          fallthrough_differs = s.relative_fallthrough != s.fetch_msg.read_data.pc_succ
+          indirect_differs = s.read_prediction_target != s.fetch_msg.read_data.pc_succ
+          if s.is_conditional_branch and s.read_prediction_direction_valid:
+            s.candidate_successor.v = (
+                s.relative_target if s.read_prediction_taken else s.relative_fallthrough)
+            s.correction_valid.v = (
+                target_differs if s.read_prediction_taken else fallthrough_differs)
+          elif s.is_jal and precompute_targets:
+            s.candidate_successor.v = s.relative_target
+            s.correction_valid.v = target_differs
+          elif ((s.is_jal or s.is_jalr) and
+                s.read_prediction_target_valid and not s.read_prediction_ras_used):
+            s.candidate_successor.v = s.read_prediction_target
+            s.correction_valid.v = indirect_differs
+          s.predictor_redirect.v = (
+              enable_btb and s.accepted_last_cycle.read_data and s.fetch_val.read_data and
+              not s.check_redirect_redirect and s.correction_valid)
+      else:
+        @s.combinational
+        def select_correction():
+          s.is_conditional_branch.v = s.accepted_inst[0:7] == 0x63
+          s.is_jal.v = s.accepted_inst[0:7] == 0x6f
+          s.is_jalr.v = s.accepted_inst[0:7] == 0x67 and s.accepted_inst[12:15] == 0
+          s.correction_valid.v = 0
+          s.candidate_successor.v = s.fetch_msg.read_data.pc_succ
+          if s.is_conditional_branch and s.read_prediction_direction_valid:
+            s.correction_valid.v = 1
+            s.candidate_successor.v = (
+                s.relative_target if s.read_prediction_taken else s.relative_fallthrough)
+          elif s.is_jal and precompute_targets:
+            s.correction_valid.v = 1
+            s.candidate_successor.v = s.relative_target
+          elif ((s.is_jal or s.is_jalr) and
+                s.read_prediction_target_valid and not s.read_prediction_ras_used):
+            s.correction_valid.v = 1
+            s.candidate_successor.v = s.read_prediction_target
+          s.predictor_redirect.v = (
+              enable_btb and s.accepted_last_cycle.read_data and s.fetch_val.read_data and
+              not s.check_redirect_redirect and s.correction_valid and
+              s.candidate_successor != s.fetch_msg.read_data.pc_succ)
 
       @s.combinational
       def apply_predictor_redirect():

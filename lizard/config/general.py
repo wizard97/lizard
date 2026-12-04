@@ -1,10 +1,14 @@
+"""Architectural constants and per-core elaboration profiles."""
+
 from enum import Enum as _Enum
 
 import attr as _attr
 
 from pymtl import *
 from lizard.bitutil import clog2
-from lizard.core.rtl.frontend.branch_predictor.config import PredictorMode as _PredictorMode
+from lizard.core.rtl.frontend.branch_predictor.config import (
+    DirectionPredictorMode as _DirectionPredictorMode,
+    PredictorMode as _PredictorMode)
 from lizard.core.rtl.memoryflow import StoreForwardingMode as _StoreForwardingMode
 
 XLEN = 64
@@ -49,6 +53,12 @@ DEFAULT_RAS_DEPTH = 0
 DEFAULT_RAS_SNAPSHOT_BITS = 0
 DEFAULT_FAST_BTB_INDEX_BITS = 7
 DEFAULT_JUMP_TARGET_INDEX_BITS = 10
+
+DEFAULT_PERCEPTRON_INDEX_BITS = 7
+DEFAULT_PERCEPTRON_WEIGHT_BITS = 7
+DEFAULT_PERCEPTRON_HISTORIES = (0, 4, 12, 24)
+DEFAULT_PERCEPTRON_THRESHOLD = 16
+DEFAULT_PERCEPTRON_CLEAR_BITS = 12
 
 
 @_attr.s(frozen=True)
@@ -97,8 +107,29 @@ class ProcConfig(object):
   # Select the staged predictor and its redirect policy.
   predictor_mode = _attr.ib(default=_PredictorMode.SINGLE_CYCLE)
 
+  # Choose the late direction predictor for a pipelined predictor mode.
+  direction_predictor = _attr.ib(default=_DirectionPredictorMode.GSHARE)
+
   # Start the fast target lookup on the I-cache request cycle.
   parallel_btb = _attr.ib(default=False)
+
+  # Start weight SRAM reads with fetch and latch the result for decode.
+  perceptron_lookahead = _attr.ib(default=False)
+
+  # Log2 of the number of weights in each perceptron bank.
+  perceptron_index_bits = _attr.ib(default=DEFAULT_PERCEPTRON_INDEX_BITS)
+
+  # Width of a signed saturating perceptron weight.
+  perceptron_weight_bits = _attr.ib(default=DEFAULT_PERCEPTRON_WEIGHT_BITS)
+
+  # Number of conditional outcomes folded into each weight bank.
+  perceptron_histories = _attr.ib(default=DEFAULT_PERCEPTRON_HISTORIES)
+
+  # Train on a correct prediction when the absolute score is at most this value.
+  perceptron_threshold = _attr.ib(default=DEFAULT_PERCEPTRON_THRESHOLD)
+
+  # Width of the initialization counter and the PC fold for saved history tags.
+  perceptron_clear_bits = _attr.ib(default=DEFAULT_PERCEPTRON_CLEAR_BITS)
 
   # Log2 of the number of entries in the fast bimodal BTB.
   fast_btb_index_bits = _attr.ib(default=DEFAULT_FAST_BTB_INDEX_BITS)
