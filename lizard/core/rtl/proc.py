@@ -8,7 +8,8 @@ from lizard.core.rtl.memoryflow import MemoryFlowManager, MemoryFlowManagerInter
 from lizard.core.rtl.memory_arbiter import MemoryControlSpec
 from lizard.core.rtl.csr_manager import CSRManager, CSRManagerInterface
 from lizard.core.rtl.frontend.fetch import Fetch, FetchInterface
-from lizard.core.rtl.frontend.branch_predictor import BranchPredictor
+from lizard.core.rtl.frontend.branch_predictor.config import PredictorMode
+from lizard.core.rtl.frontend.branch_predictor.single_cycle import BranchPredictor
 from lizard.core.rtl.frontend.branch_predictor.pipelined import PipelinedBranchPredictor
 from lizard.core.rtl.frontend.decode import Decode, DecodeInterface
 from lizard.core.rtl.backend.rename import Rename, RenameInterface
@@ -159,18 +160,19 @@ class Proc(Model):
 
     # BTB
     mode = config.predictor_mode
-    pipelined_predictor = mode is not PredictorMode.BASELINE
-    indirect_targets_only = mode is PredictorMode.GSHARE_PRECOMPUTE
+    pipelined_predictor = mode is not PredictorMode.SINGLE_CYCLE
+    assert not config.parallel_btb or pipelined_predictor
+    indirect_targets_only = mode is PredictorMode.PIPELINED_PRECOMPUTED_TARGETS
     if pipelined_predictor:
-      direction_bits = 0 if mode is PredictorMode.FAST else config.direction_index_bits
-      jump_target_index_bits = config.jump_target_index_bits if mode in (
-          PredictorMode.GSHARE_BTB, PredictorMode.GSHARE_DIRECT,
-          PredictorMode.GSHARE_PRECOMPUTE) else 0
+      direction_bits = 0 if mode is PredictorMode.FAST_BTB else config.direction_index_bits
+      jump_target_index_bits = config.jump_target_index_bits if (
+          indirect_targets_only or
+          mode is PredictorMode.PIPELINED_DIRECTION_AND_TARGET) else 0
       s.btb = PipelinedBranchPredictor(
           config.fast_btb_index_bits, direction_bits, config.history_bits, config.ras_depth,
           config.ras_snapshot_bits, config.history_capture_bits, jump_target_index_bits,
           config.fast_btb_raw_index, indirect_targets_only=indirect_targets_only,
-          ras_bram=config.ras_bram)
+          ras_bram=config.ras_bram, parallel_btb=config.parallel_btb)
     else:
       s.btb = BranchPredictor(
           config.btb_index_bits,
@@ -182,12 +184,15 @@ class Proc(Model):
 
     # Fetch
     s.fetch_interface = FetchInterface()
-    s.fetch = Fetch(s.fetch_interface, MemMsg, config.enable_btb, mode)
+    s.fetch = Fetch(s.fetch_interface, MemMsg, config.enable_btb, mode,
+                    parallel_btb=config.parallel_btb)
     s.connect_m(s.mb_recv_0, s.fetch.mem_recv)
     s.connect_m(s.mb_send_0, s.fetch.mem_send)
     s.connect_m(s.cflow.check_redirect, s.fetch.check_redirect)
     s.connect_m(s.btb.predict_target, s.fetch.predict_target)
     s.connect_m(s.btb.observe_fetched_branch, s.fetch.observe_fetched_branch)
+    if config.parallel_btb:
+      s.connect_m(s.btb.request_fetch_prediction, s.fetch.request_fetch_prediction)
     if pipelined_predictor:
       s.connect_m(s.btb.request_prediction, s.fetch.request_prediction)
       s.connect_m(s.btb.read_prediction, s.fetch.read_prediction)

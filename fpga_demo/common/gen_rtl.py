@@ -12,6 +12,7 @@ import attr
 from pymtl.tools.translation import verilog
 
 from lizard.config import general
+from lizard.core.rtl.frontend.branch_predictor.config import PredictorMode
 from lizard.core.rtl.memoryflow import StoreForwardingMode
 
 
@@ -120,11 +121,14 @@ load_forwarding.add_argument('--no-buffered-load-forwarding',
                              dest='buffered_load_forwarding',
                              action='store_false')
 parser.add_argument('--predictor', dest='predictor_mode',
-                    choices=[mode.value for mode in general.PredictorMode])
+                    choices=[mode.value for mode in PredictorMode],
+                    help='select the frontend prediction and correction policy')
 parser.add_argument('--fast-btb-bits', dest='fast_btb_index_bits', type=int, choices=range(1, 11))
 parser.add_argument('--fast-btb-raw-index', action='store_true')
 parser.add_argument('--jump-target-bits', dest='jump_target_index_bits', type=int, choices=range(0, 11))
 parser.add_argument('--ras-bram', action='store_true')
+parser.add_argument('--parallel-btb', action='store_true',
+                    help='start a synchronous fast BTB lookup with each I-cache request')
 parser.add_argument('--split-branch-resolution', action='store_true')
 parser.add_argument('--btb-bits', dest='btb_index_bits', type=int)
 parser.add_argument('--direction-bits', dest='direction_index_bits', type=int)
@@ -140,7 +144,7 @@ parser.add_argument('--multiply-stages', type=int, choices=(1, 2, 4))
 
 overrides = vars(parser.parse_args())
 if 'predictor_mode' in overrides:
-    overrides['predictor_mode'] = general.PredictorMode(overrides['predictor_mode'])
+    overrides['predictor_mode'] = PredictorMode(overrides['predictor_mode'])
 if 'store_forwarding_mode' in overrides:
     overrides['store_forwarding_mode'] = StoreForwardingMode(
         overrides['store_forwarding_mode'])
@@ -150,6 +154,8 @@ config = attr.evolve(general.DefaultConfig(profile), **overrides)
 if (config.integer_issue_slots < 2 or config.memory_issue_slots < 2 or
         config.rob_size < 2 or config.rob_size & (config.rob_size - 1)):
     parser.error('Use at least two slots per queue and a power-of-two ROB.')
+if config.parallel_btb and config.predictor_mode is PredictorMode.SINGLE_CYCLE:
+    parser.error('The parallel BTB requires a pipelined predictor mode.')
 if config.prioritize_oldest_memory_slot and not config.prioritize_store_addresses:
     parser.error('Oldest-slot priority requires --prioritize-store-addresses.')
 if config.physical_registers < 33:
@@ -159,7 +165,7 @@ if not (1 <= config.btb_index_bits <= 12 and 0 <= config.direction_index_bits <=
         0 <= config.history_capture_bits <= config.direction_index_bits and
         int(bool(config.ras_depth)) <= config.ras_snapshot_bits <= 10):
     parser.error('Invalid branch predictor widths.')
-if config.predictor_mode not in (general.PredictorMode.BASELINE, general.PredictorMode.FAST) and (
+if config.predictor_mode not in (PredictorMode.SINGLE_CYCLE, PredictorMode.FAST_BTB) and (
         config.direction_index_bits > 10):
     parser.error('The pipelined direction predictor supports at most 10 index bits.')
 if not (1 <= config.store_credits <= config.store_queue_size and

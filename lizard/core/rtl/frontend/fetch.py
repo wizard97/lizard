@@ -5,6 +5,7 @@ from lizard.util.rtl.drop_unit import DropUnit, DropUnitInterface
 from lizard.util.rtl.register import Register, RegisterInterface
 from lizard.mem.rtl.memory_bus import MemMsgType, MemMsgStatus
 from lizard.core.rtl.messages import FetchMsg, PipelineMsgStatus
+from lizard.core.rtl.frontend.branch_predictor.config import PredictorMode
 from lizard.core.rtl.frontend.branch_predictor.interface import BranchPredictorInterface
 from lizard.core.rtl.frontend.branch_predictor.metadata import BranchMetadataDecoder
 from lizard.core.rtl.frontend.imm_decoder import ImmDecoder, ImmDecoderInterface, ImmType
@@ -20,17 +21,15 @@ def FetchInterface():
 class Fetch(Model):
 
   def __init__(s, fetch_interface, MemMsg, enable_btb,
-               predictor_mode=PredictorMode.BASELINE):
+               predictor_mode=PredictorMode.SINGLE_CYCLE, parallel_btb=False):
     UseInterface(s, fetch_interface)
     s.MemMsg = MemMsg
     xlen = XLEN
     ilen = ILEN
     ilen_bytes = ilen / 8
-    pipelined = predictor_mode is not PredictorMode.BASELINE
-    precompute = predictor_mode is PredictorMode.GSHARE_PRECOMPUTE
-    direct_jumps = int(predictor_mode in (PredictorMode.GSHARE_DIRECT,
-                                          PredictorMode.GSHARE_PRECOMPUTE))
-    predictor_interface = BranchPredictorInterface(pipelined, precompute)
+    pipelined = predictor_mode is not PredictorMode.SINGLE_CYCLE
+    precompute_targets = int(predictor_mode is PredictorMode.PIPELINED_PRECOMPUTED_TARGETS)
+    predictor_interface = BranchPredictorInterface(pipelined, precompute_targets, parallel_btb)
     s.require(
         MethodSpec(
             'mem_recv',
@@ -90,6 +89,15 @@ class Fetch(Model):
     s.launch_redirect = Wire(1)
     s.launch_target = Wire(xlen)
 
+    if parallel_btb:
+      s.require(predictor_interface['request_fetch_prediction'])
+
+      @s.combinational
+      def request_fetch_prediction():
+        # Repeat the current read while its instruction response is held.
+        s.request_fetch_prediction_pc.v = (s.pc.write_data if s.advance_f0
+                                             else s.pc.read_data)
+
     if pipelined:
       s.require(predictor_interface['request_prediction'],
                 predictor_interface['read_prediction'])
@@ -118,7 +126,7 @@ class Fetch(Model):
       s.connect(s.corrected_successor.write_data, s.candidate_successor)
       s.connect(s.corrected_successor.write_call, s.predictor_redirect)
 
-      if precompute:
+      if precompute_targets:
         s.target_register = Register(RegisterInterface(xlen, enable=True))
         s.fallthrough_register = Register(RegisterInterface(xlen, enable=True))
         s.connect(s.target_register.write_call, s.observe_fetched_branch_call)
@@ -155,7 +163,7 @@ class Fetch(Model):
           s.correction_valid.v = 1
           s.candidate_successor.v = (
               s.relative_target if s.read_prediction_taken else s.relative_fallthrough)
-        elif s.is_jal and direct_jumps:
+        elif s.is_jal and precompute_targets:
           s.correction_valid.v = 1
           s.candidate_successor.v = s.relative_target
         elif ((s.is_jal or s.is_jalr) and
@@ -215,7 +223,7 @@ class Fetch(Model):
 
     s.connect(s.in_flight.write_data, 1)
     s.connect(s.in_flight.write_call, s.advance_f0)
-    if precompute:
+    if precompute_targets:
 
       @s.combinational
       def classify_indirect_jump():
