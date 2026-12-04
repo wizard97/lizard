@@ -1,3 +1,5 @@
+"""Connect the scalar pipeline and shared core services."""
+
 from pymtl import *
 from lizard.util.rtl.interface import Interface, UseInterface
 from lizard.util.rtl.method import MethodSpec
@@ -8,9 +10,12 @@ from lizard.core.rtl.memoryflow import MemoryFlowManager, MemoryFlowManagerInter
 from lizard.core.rtl.memory_arbiter import MemoryControlSpec
 from lizard.core.rtl.csr_manager import CSRManager, CSRManagerInterface
 from lizard.core.rtl.frontend.fetch import Fetch, FetchInterface
-from lizard.core.rtl.frontend.branch_predictor.config import PredictorMode
-from lizard.core.rtl.frontend.branch_predictor.single_cycle import BranchPredictor
+from lizard.core.rtl.frontend.branch_predictor.config import (
+    DirectionPredictorMode, FastBtbIndex, GShareDirectionConfig,
+    HashedPerceptronDirectionConfig, JumpTargetScope, LookupStart, PredictorMode,
+    RasSnapshotRead, ReturnAddressStackConfig, TargetPredictorConfig)
 from lizard.core.rtl.frontend.branch_predictor.pipelined import PipelinedBranchPredictor
+from lizard.core.rtl.frontend.branch_predictor.single_cycle import BranchPredictor
 from lizard.core.rtl.frontend.decode import Decode, DecodeInterface
 from lizard.core.rtl.backend.rename import Rename, RenameInterface
 from lizard.core.rtl.backend.issue_selector import IssueSelector
@@ -161,18 +166,54 @@ class Proc(Model):
     # BTB
     mode = config.predictor_mode
     pipelined_predictor = mode is not PredictorMode.SINGLE_CYCLE
+    hashed_direction = config.direction_predictor is DirectionPredictorMode.HASHED_PERCEPTRON
+    assert not hashed_direction or (pipelined_predictor and
+                                    mode is not PredictorMode.FAST_BTB and
+                                    config.direction_index_bits)
     assert not config.parallel_btb or pipelined_predictor
+    assert not config.perceptron_lookahead or (hashed_direction and config.parallel_btb)
     indirect_targets_only = mode is PredictorMode.PIPELINED_PRECOMPUTED_TARGETS
     if pipelined_predictor:
-      direction_bits = 0 if mode is PredictorMode.FAST_BTB else config.direction_index_bits
-      jump_target_index_bits = config.jump_target_index_bits if (
+      lookup_start = (LookupStart.FETCH_REQUEST if config.parallel_btb else
+                      LookupStart.FETCH_RESPONSE)
+      jump_index_bits = config.jump_target_index_bits if (
           indirect_targets_only or
           mode is PredictorMode.PIPELINED_DIRECTION_AND_TARGET) else 0
+      target_predictor_config = TargetPredictorConfig(
+          fast_index_bits=config.fast_btb_index_bits,
+          indexing=FastBtbIndex.RAW_PC if config.fast_btb_raw_index else FastBtbIndex.XOR,
+          lookup_start=lookup_start,
+          jump_index_bits=jump_index_bits,
+          jump_scope=(JumpTargetScope.INDIRECT_ONLY if indirect_targets_only else
+                      JumpTargetScope.DIRECT_AND_INDIRECT))
+      ras_config = None
+      if config.ras_depth:
+        ras_config = ReturnAddressStackConfig(
+            depth=config.ras_depth,
+            snapshot_bits=config.ras_snapshot_bits,
+            snapshot_read=(RasSnapshotRead.SYNCHRONOUS if config.ras_bram else
+                           RasSnapshotRead.ASYNCHRONOUS))
+
+      direction_predictor_config = None
+      if mode is not PredictorMode.FAST_BTB and config.direction_index_bits:
+        capture_bits = config.history_capture_bits or config.direction_index_bits
+        if hashed_direction:
+          direction_predictor_config = HashedPerceptronDirectionConfig(
+              index_bits=config.perceptron_index_bits,
+              weight_bits=config.perceptron_weight_bits,
+              histories=config.perceptron_histories,
+              threshold=config.perceptron_threshold,
+              capture_bits=capture_bits,
+              clear_bits=config.perceptron_clear_bits,
+              lookup_start=(LookupStart.FETCH_REQUEST if config.perceptron_lookahead else
+                            LookupStart.FETCH_RESPONSE))
+        else:
+          direction_predictor_config = GShareDirectionConfig(
+              index_bits=config.direction_index_bits,
+              history_bits=config.history_bits,
+              capture_bits=capture_bits)
       s.btb = PipelinedBranchPredictor(
-          config.fast_btb_index_bits, direction_bits, config.history_bits, config.ras_depth,
-          config.ras_snapshot_bits, config.history_capture_bits, jump_target_index_bits,
-          config.fast_btb_raw_index, indirect_targets_only=indirect_targets_only,
-          ras_bram=config.ras_bram, parallel_btb=config.parallel_btb)
+          target_predictor_config, ras_config, direction_predictor_config)
     else:
       s.btb = BranchPredictor(
           config.btb_index_bits,
@@ -184,8 +225,12 @@ class Proc(Model):
 
     # Fetch
     s.fetch_interface = FetchInterface()
-    s.fetch = Fetch(s.fetch_interface, MemMsg, config.enable_btb, mode,
-                    parallel_btb=config.parallel_btb)
+    if hashed_direction:
+      s.fetch = Fetch(s.fetch_interface, MemMsg, config.enable_btb, mode,
+                      precompare_direction=True, parallel_btb=config.parallel_btb)
+    else:
+      s.fetch = Fetch(s.fetch_interface, MemMsg, config.enable_btb, mode,
+                      parallel_btb=config.parallel_btb)
     s.connect_m(s.mb_recv_0, s.fetch.mem_recv)
     s.connect_m(s.mb_send_0, s.fetch.mem_send)
     s.connect_m(s.cflow.check_redirect, s.fetch.check_redirect)

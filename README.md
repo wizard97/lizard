@@ -248,7 +248,9 @@ in the low 8 MiB. The RTL generator accepts
 
 ### Frontend prediction modes
 
-Select the frontend policy with `--predictor`.
+Select the frontend policy with `--predictor`. The pipelined correction
+modes accept `--direction-predictor gshare` or
+`--direction-predictor hashed-perceptron`.
 
 | Mode | Prediction policy |
 | --- | --- |
@@ -257,6 +259,32 @@ Select the frontend policy with `--predictor`.
 | `pipelined-direction` | The fast BTB and RAS make the first prediction. A later result can correct conditional branch direction. |
 | `pipelined-direction-and-target` | Also look up direct and indirect jump targets in a pipelined table. |
 | `pipelined-precomputed-targets` | Calculate PC-relative targets and fall-through during fetch. Use the late target table for indirect jumps. |
+
+### Hashed perceptron
+
+Select `DirectionPredictorMode.HASHED_PERCEPTRON` on a pipelined frontend.
+Fetch calls `request_prediction(pc)` for an accepted conditional branch.
+Each bank folds a different history length into the PC hash and reads a
+signed weight from synchronous RAM. On the following cycle,
+`predict_direction()` returns the sign of the sum and its validity.
+Fetch compares both possible successors in parallel with the weight sum.
+
+On resolution, `train(pc, taken)` looks up the history saved at prediction.
+A mismatched snapshot tag falls back to the current resolved history.
+Mirrored weight RAMs let training and prediction read in parallel. A wrong
+or low-confidence training score increments or decrements each selected
+weight toward the resolved direction, with saturation. Invalidation
+clears the history and starts the initialization sweep. During that sweep
+fetch uses the fast predictor while the perceptron result is invalid.
+
+The fetch-ahead mode starts the weight read alongside the parallel BTB
+and I-cache. Fetch registers the direction when it accepts the response.
+Decode uses that direction for conditional branches. To select this mode
+for a Ti375 experiment, pass the following flags.
+
+```sh
+CORE_RTL_FLAGS='--predictor pipelined-precomputed-targets --ras-bram --parallel-btb --direction-predictor hashed-perceptron --perceptron-lookahead'
+```
 
 More detailed parameters can be found in the actual arguments passed
 in the constructors to instantiate the modules that make up the processor.
