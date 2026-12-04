@@ -246,6 +246,18 @@ ready for every byte the aligned load requests. `FPGA_LARGE` uses byte lookback
 in the low 8 MiB. The RTL generator accepts
 `--store-forward-ram-bits` and `--store-forwarding {single,byte}`.
 
+### Frontend prediction modes
+
+Select the frontend policy with `--predictor`.
+
+| Mode | Prediction policy |
+| --- | --- |
+| `single-cycle` | The tagged BTB, gshare, and RAS select the fetch successor in one cycle. This is the core default. |
+| `fast-btb` | The bimodal BTB and RAS select the successor without a later predictor correction. |
+| `pipelined-direction` | The fast BTB and RAS make the first prediction. A later result can correct conditional branch direction. |
+| `pipelined-direction-and-target` | Also look up direct and indirect jump targets in a pipelined table. |
+| `pipelined-precomputed-targets` | Calculate PC-relative targets and fall-through during fetch. Use the late target table for indirect jumps. |
+
 More detailed parameters can be found in the actual arguments passed
 in the constructors to instantiate the modules that make up the processor.
 The top level module that connects everything together can be found in

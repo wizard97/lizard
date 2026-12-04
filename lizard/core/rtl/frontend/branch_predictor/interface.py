@@ -61,7 +61,13 @@ def ReadPredictionSpec():
             'target': XLEN, 'ras_used': 1}, call=False, rdy=False)
 
 
-def BranchPredictorInterface(pipelined=False, indirect=False):
+def RequestFetchPredictionSpec():
+  """Supply the PC accepted by the I-cache, or repeat the held PC on a stall."""
+  return MethodSpec('request_fetch_prediction', args={'pc': XLEN}, rets=None,
+                    call=False, rdy=False)
+
+
+def BranchPredictorInterface(pipelined=False, indirect=False, parallel_btb=False):
   """Expose fetch prediction, observation, resolution, and maintenance."""
   fetched = {'control_flow': 1, 'is_call': 1, 'is_return': 1}
   if pipelined:
@@ -75,4 +81,5 @@ def BranchPredictorInterface(pipelined=False, indirect=False):
       ReportResolvedBranchSpec(indirect),
       HandleRedirectSpec(),
       InvalidateAllSpec(),
-  ] + ([RequestPredictionSpec(indirect), ReadPredictionSpec()] if pipelined else []))
+  ] + ([RequestPredictionSpec(indirect), ReadPredictionSpec()] if pipelined else []) +
+      ([RequestFetchPredictionSpec()] if parallel_btb else []))
