@@ -3,9 +3,13 @@
 from pymtl import *
 from lizard.config.general import XLEN
 from lizard.core.rtl.frontend.branch_predictor.bimodal_btb import BimodelBtb
+from lizard.core.rtl.frontend.branch_predictor.config import (
+    FastBtbIndex, GShareDirectionConfig, HashedPerceptronDirectionConfig,
+    JumpTargetScope, LookupStart, RasSnapshotRead)
 from lizard.core.rtl.frontend.branch_predictor.interface import BranchKind, BranchPredictorInterface
 from lizard.core.rtl.frontend.branch_predictor.jump_target_buffer import PipelinedTargetBuffer
 from lizard.core.rtl.frontend.branch_predictor.direction_predictor import PipelinedGShare
+from lizard.core.rtl.frontend.branch_predictor.hashed_perceptron import PipelinedHashedPerceptron
 from lizard.core.rtl.frontend.branch_predictor.ras import ReturnAddressStack
 from lizard.util.rtl.interface import UseInterface
 from lizard.util.rtl.register import Register, RegisterInterface
@@ -14,17 +18,29 @@ from lizard.util.rtl.register import Register, RegisterInterface
 class PipelinedBranchPredictor(Model):
   """Use the RAS or fast BTB immediately, then return a registered prediction.
 
-  A conditional branch gets a synchronous gshare counter. An indirect
-  jump can get a synchronous tagged target. Fetch decides whether either
-  result should replace the prediction carried by the instruction.
+  A conditional branch gets a synchronous gshare or perceptron result.
+  The late jump table can supply a synchronous tagged target. Fetch decides
+  whether either result should replace the prediction carried by the instruction.
   """
 
-  def __init__(s, target_bits, direction_bits, history_bits, ras_depth,
-               snapshot_bits, capture_bits, jump_target_index_bits, raw_index=False,
-               address_bits=23, indirect_targets_only=False, ras_bram=False,
-               parallel_btb=False):
+  def __init__(s, target_predictor_config, ras_config, direction_predictor_config):
+    """Build a predictor from its elaboration-time component configurations.
+
+    target_predictor_config (TargetPredictorConfig) selects fast BTB indexing
+    and lookup timing, the optional jump table, and the shared address width.
+    ras_config (ReturnAddressStackConfig) selects stack depth and recovery
+    storage. Use None to omit return prediction.
+    direction_predictor_config is a GShareDirectionConfig or a
+    HashedPerceptronDirectionConfig. Use None to omit late direction correction.
+    """
+    target = target_predictor_config
+    address_bits = target.address_bits
+    parallel_btb = target.lookup_start is LookupStart.FETCH_REQUEST
+    indirect_targets_only = target.jump_scope is JumpTargetScope.INDIRECT_ONLY
     UseInterface(s, BranchPredictorInterface(True, indirect_targets_only, parallel_btb))
-    s.btb = BimodelBtb(target_bits, address_bits, raw_index, parallel_btb)
+    s.btb = BimodelBtb(
+        target.fast_index_bits, address_bits,
+        target.indexing is FastBtbIndex.RAW_PC, parallel_btb)
     if parallel_btb:
       s.connect_m(s.btb.request_fetch_prediction, s.request_fetch_prediction)
     s.connect(s.btb.predict_target_pc, s.predict_target_pc)
@@ -37,8 +53,10 @@ class PipelinedBranchPredictor(Model):
 
     s.ras_valid = Wire(1)
     s.ras_target = Wire(XLEN)
-    if ras_depth:
-      s.ras = ReturnAddressStack(ras_depth, address_bits, snapshot_bits, ras_bram)
+    if ras_config is not None:
+      s.ras = ReturnAddressStack(
+          ras_config.depth, address_bits, ras_config.snapshot_bits,
+          ras_config.snapshot_read is RasSnapshotRead.SYNCHRONOUS)
       s.connect(s.ras.predict_return_is_return, s.predict_target_is_return)
       s.connect(s.ras.predict_return_jalr_imm_is_zero,
                 s.predict_target_jalr_imm_is_zero)
@@ -79,9 +97,23 @@ class PipelinedBranchPredictor(Model):
       s.target_supported.v = ((s.report_resolved_branch_target >> address_bits) == 0 and
                               s.report_resolved_branch_target[0:2] == 0)
 
-    if direction_bits:
-      s.direction = PipelinedGShare(
-          direction_bits, history_bits, capture_bits or direction_bits, address_bits)
+    direction_config = direction_predictor_config
+    if direction_config is not None:
+      if isinstance(direction_config, GShareDirectionConfig):
+        s.direction = PipelinedGShare(
+            direction_config.index_bits, direction_config.history_bits,
+            direction_config.capture_bits, address_bits)
+      else:
+        assert isinstance(direction_config, HashedPerceptronDirectionConfig)
+        lookahead = direction_config.lookup_start is LookupStart.FETCH_REQUEST
+        assert not lookahead or parallel_btb
+        s.direction = PipelinedHashedPerceptron(
+            direction_config.index_bits, direction_config.weight_bits,
+            direction_config.histories, direction_config.threshold,
+            direction_config.capture_bits, address_bits,
+            direction_config.clear_bits, lookahead=lookahead)
+        if lookahead:
+          s.connect_m(s.direction.request_fetch_prediction, s.request_fetch_prediction)
       s.connect(s.direction.request_prediction_pc, s.request_prediction_pc)
       s.connect(s.direction.train_pc, s.report_resolved_branch_pc)
       s.connect(s.direction.train_taken, s.report_resolved_branch_taken)
@@ -99,8 +131,8 @@ class PipelinedBranchPredictor(Model):
       s.connect(s.read_prediction_direction_valid, 0)
       s.connect(s.read_prediction_taken, 0)
 
-    if jump_target_index_bits:
-      s.jump_targets = PipelinedTargetBuffer(jump_target_index_bits, address_bits)
+    if target.jump_index_bits:
+      s.jump_targets = PipelinedTargetBuffer(target.jump_index_bits, address_bits)
       s.connect(s.jump_targets.request_target_pc, s.request_prediction_pc)
       s.connect(s.jump_targets.record_target_pc, s.report_resolved_branch_pc)
       s.connect(s.jump_targets.record_target_target, s.report_resolved_branch_target)
