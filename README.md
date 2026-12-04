@@ -241,12 +241,12 @@ everything has a parameter than can be adjusted. The main
 parameters of the core can be found in `lizard/config/general.py`. Changing these
 will affect everything, including the generated `proc.sv` file.
 
-The native compact-issue core can optionally forward a load from one older
-store in its store queue. Enable `PRIORITIZE_STORE_ADDRESSES` and set
+The native compact-issue core can optionally forward a load from older
+stores in its store queue. Enable `PRIORITIZE_STORE_ADDRESSES` and set
 `STORE_FORWARD_RAM_BITS` before importing the RTL. For example, use 23 if
 addresses below 8 MiB contain normal cacheable RAM. The value defaults to
-zero, which disables forwarding. An aligned load forwards when its youngest
-older overlapping store covers every requested byte and has data ready.
+zero, which disables forwarding. The demo core selects the youngest older
+store for each requested byte and forwards once every byte is covered and ready.
 
 For a pipelined frontend with late direction prediction,
 `LATE_DIRECTION_PREDICTOR` selects `gshare` or `hashed-perceptron`.

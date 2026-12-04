@@ -40,23 +40,28 @@ out="$demo/build"
 make -C "$demo" bitstream BUILD="$out" DOOM_SRC="$DOOM_SRC" WAD="$WAD"
 ```
 
-The two-way build pairs a 128-entry XOR-indexed fast BTB and a 256-entry
-late indirect target table with a hashed perceptron for late direction
-prediction. It uses four 128-entry BRAM banks of signed seven-bit weights,
-history lengths 0, 4, 12, and 24, and a training threshold of 16. The
-four-entry RAS uses BRAM checkpoints. The core gives the oldest ready
-memory queue slot priority and can retire two instructions when they
-free at most one physical register.
+The two-way build starts the 128-entry XOR-indexed BTB and hashed
+perceptron BRAM reads alongside the I-cache request. The perceptron
+uses eight 512-entry banks of signed seven-bit weights, history lengths
+0, 4, 8, 12, 20, 32, 48, and 64, and a training threshold of 16. It
+registers the direction during the fetch response and can override a
+conditional branch in decode. The 256-entry late indirect target
+table and four-entry RAS with BRAM checkpoints handle the other
+control-flow predictions. The core gives the oldest ready memory
+queue slot priority and can retire two instructions when they free
+at most one physical register.
 
-The board build uses integer dividers on a separate AXI PLL. Efinity
-reports **162.9978 MHz** for the core and AXI clock. The DDR PHY and HDMI
-pixel clocks run at 800 MHz and 74.25 MHz. The UART and guest timer use
-the selected board frequency.
+A separate integer AXI PLL produces the 162.9978 MHz core and AXI
+clock. The DDR PHY and HDMI pixel clocks run at 800 MHz and 74.25 MHz.
+The UART and guest timer use the selected board frequency.
 
 The build checks the generated PLL frequency and verifies setup and
 hold at `SIGNOFF_MHZ` before exporting the JTAG image. The default
-signoff clock is the selected board clock. Set `BOARD_MHZ=160` to use
-the 160 MHz clock configuration.
+signoff clock is the selected board clock. The default seed 59
+route also passes a 165 MHz static timing check. The experimental
+`BOARD_MHZ=165` uses an exact 165 MHz PLL and the corresponding UART
+and timer configuration. Its best full route in this sweep was
+164.853 MHz. Use `BOARD_MHZ=160` for the 160 MHz clock configuration.
 
 Build outputs include `$out/efinity/outflow/ti375_doom_p1.bit`, its
 timing report, the payload manifest, and `$out/guest/game.bin`. Use a
@@ -80,14 +85,12 @@ Fences drain outstanding writes before completing.
 Run `make cache-check` for the directed AXI overlap, eviction alias,
 second miss, and fence tests.
 
-`SPLIT_DATA_PORTS=1` selects the native split core interface and lets
-the D-cache return load data and a store acknowledgment on the same
-edge. The cache holds each response until its own handshake completes.
-Use a separate `BUILD` directory and pass the same option to `bitstream`,
-`sim`, and `cache-check`. The shared reply is the timing-qualified default.
-Across the 28 matched replays, split replies improve geomean IPC by
-0.81%. Statemate uses 5.81% fewer cycles, portable Dhrystone uses 1.03%
-fewer, and Doom uses 0.42% fewer.
+The two-way perceptron build defaults to `SPLIT_DATA_PORTS=1`.
+The D-cache can return load data and a store acknowledgment on the
+same edge and holds each response until its own handshake completes.
+Set `SPLIT_DATA_PORTS=0` for the shared reply path. Use a separate
+`BUILD` directory and pass the same option to `bitstream`, `sim`, and
+`cache-check`.
 
 To simulate the guest from boot through rendered frames and movement,
 and to check the 720p raster and framebuffer page flip, use Verilator 5.
@@ -101,8 +104,16 @@ direction predictor. This uses seed 13, four route threads and the
 160 MHz board clock by default.
 The `PERCEPTRON_INDEX_BITS`, `PERCEPTRON_WEIGHT_BITS`,
 `PERCEPTRON_HISTORIES`, and `PERCEPTRON_THRESHOLD` variables tune the
-hashed perceptron. Use a separate build directory and qualify timing
-for the selected configuration.
+hashed perceptron. `FAST_BTB_BRAM=0` selects the combinational BTB
+and original direction lookup schedule. With the BRAM BTB enabled,
+`PERCEPTRON_LOOKAHEAD=off` or `response` selects the original or
+fetch-response override schedule. Use a separate build directory and
+qualify timing for the selected configuration.
+
+The 19 Embench-IoT replays improved geomean IPC from **0.9051 to
+0.9241** at the same modeled 163 MHz clock and with split data ports
+in both builds. With the DDR model adjusted to 165 MHz, projected
+geomean throughput was **3.35%** above that 163 MHz baseline.
 
 ## Load and play
 

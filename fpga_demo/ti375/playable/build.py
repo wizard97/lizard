@@ -30,7 +30,12 @@ BOARD_SOURCES = (f"{TOP}.sv", "ti375_axi_line.sv", "ti375_boot.sv", "ti375_uart.
 TIMING_ROW = re.compile(r"^\s*(\S+)\s+(\S+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+\([RF]-[RF]\)\s*$", re.M)
 
 
-def configure_axi_pll(periphery):
+# BL0 uses a 2400 MHz VCO for the DDR PHY and the divided BL2 reference.
+# Each tuple contains the BL0 reference divider and the BL2 feedback and output dividers.
+AXI_PLL_DIVIDERS = {163: (61, 87, 21), 165: (60, 66, 16)}
+
+
+def configure_axi_pll(periphery, mhz):
     def block(parent, tag, name):
         return parent.find(f"{{{PT}}}{tag}[@name='{name}']")
 
@@ -40,25 +45,24 @@ def configure_axi_pll(periphery):
     reference = block(ddr, "comp_output_clock", "axi0_ACLK")
     axi_clock = deepcopy(reference)
     reference.set("name", "axi_ref_clk")
-    reference.set("out_divider", "61")
+    ref_divider, feedback_divider, output_divider = AXI_PLL_DIVIDERS[mhz]
+    reference.set("out_divider", str(ref_divider))
     ddr.remove(reference)
     ddr.insert(list(ddr).index(ddr.find(f"{{{PT}}}comp_prop")), reference)
 
-    # BL0 still supplies the 800 MHz DDR PHY clock. BL2 receives its
-    # 2400/61 MHz reference and uses integer feedback to reach 162.9977 MHz.
     axi_pll = deepcopy(ddr)
     for output in axi_pll.findall(f"{{{PT}}}comp_output_clock"):
         axi_pll.remove(output)
     axi_pll.attrib.update(name="axi_pll", pll_def="PLL_BL2", ref_clock_name="axi_pll_refclk",
-                          ref_clock_freq="39.3443", pre_divider="1", post_divider="1",
+                          ref_clock_freq=f"{2400 / ref_divider:.4f}", pre_divider="1", post_divider="1",
                           reset_name="axi_pll_resetn", locked_name="axi_pll_lock")
     axi_pll.find(f"{{{PT}}}adv_prop").attrib.update(
         ref_clock_mode="core", feedback_clock_name="axi_pll_feedback")
     params = axi_pll.find(f"{{{PT}}}gen_param")
     params.remove(block(params, "param", "REFCLK"))
-    axi_clock.attrib.update(number="0", out_divider="21")
+    axi_clock.attrib.update(number="0", out_divider=str(output_divider))
     feedback = deepcopy(axi_clock)
-    feedback.attrib.update(name="axi_pll_feedback", number="1", out_divider="87")
+    feedback.attrib.update(name="axi_pll_feedback", number="1", out_divider=str(feedback_divider))
     insert_at = list(axi_pll).index(axi_pll.find(f"{{{PT}}}comp_prop"))
     axi_pll.insert(insert_at, axi_clock)
     axi_pll.insert(insert_at + 1, feedback)
@@ -73,8 +77,10 @@ def check_board_frequency(report, mhz):
         r"^Clock Pin Name[ \t]*:[ \t]*axi0_ACLK\n"
         r"(?:[^\n]+\n)*?^Output Frequency[ \t]*:[ \t]*([\d.]+) MHz$",
         report.read_text(), re.M)
-    # The integer PLL is 14 ppm below the nominal 163 MHz setting.
-    expected = 162.9978 if mhz == 163 else 160.0
+    expected = mhz
+    if mhz in AXI_PLL_DIVIDERS:
+        ref_divider, feedback_divider, output_divider = AXI_PLL_DIVIDERS[mhz]
+        expected = 2400 * feedback_divider / (ref_divider * output_divider)
     if frequency is None or abs(float(frequency[1]) - expected) > 0.001:
         raise RuntimeError(f"Expected the PLL to drive AXI at {mhz} MHz. See {report}")
 
@@ -178,7 +184,7 @@ def main():
     parser.add_argument("--writeback-queue", action="store_true")
     parser.add_argument("--second-miss-slot", action="store_true")
     parser.add_argument("--route-period-ns", type=float)
-    parser.add_argument("--board-mhz", type=int, choices=(160, 163), default=160)
+    parser.add_argument("--board-mhz", type=int, choices=(160, *AXI_PLL_DIVIDERS), default=160)
     parser.add_argument("--signoff-mhz", type=int)
     args = parser.parse_args()
     if args.writeback_queue and not args.stream_dcache:
@@ -192,7 +198,7 @@ def main():
         parser.error("--signoff-mhz must be at least the board clock")
     board_period = 1000 / args.board_mhz
     signoff_period = 1000 / signoff_mhz
-    separate_axi_pll = args.board_mhz == 163
+    separate_axi_pll = args.board_mhz in AXI_PLL_DIVIDERS
     two_way = args.dcache_ways == 2
     map_threads = args.map_threads if args.map_threads is not None else (4 if two_way else 6)
     if min(map_threads, args.route_threads) < 1:
@@ -243,7 +249,7 @@ def main():
     route_constraints = core_constraints(sdc, route_period)
     top = (HERE / f"{TOP}.sv").read_text()
     if separate_axi_pll:
-        configure_axi_pll(target / f"{TOP}.peri.xml")
+        configure_axi_pll(target / f"{TOP}.peri.xml", args.board_mhz)
         top = "`define LIZARD_TI375_AXI_PLL\n" + top
         map_constraints = map_constraints.replace("cfg_done ddr_pll_lock uart_rx",
                                                   "cfg_done ddr_pll_lock axi_pll_lock uart_rx")

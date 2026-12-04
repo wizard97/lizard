@@ -74,6 +74,8 @@ def map_predictor_memories(rtl, predictor):
             memories.append(direction.banks[0].predict_ram.ram)
         else:
             memories.append(direction.predict_ram.ram)
+    if hasattr(predictor, 'fast_target_ram'):
+        memories.extend((predictor.fast_target_ram.ram, predictor.fast_counter_ram.ram))
     if hasattr(predictor, 'jump_targets'):
         memories.append(predictor.jump_targets.ram.ram)
     if hasattr(predictor.ras, 'checkpoint_ram'):

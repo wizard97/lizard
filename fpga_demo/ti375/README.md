@@ -1,6 +1,6 @@
 # Lizard on the Efinix Ti375
 
-For the 160 MHz hardware demo with LPDDR4x, P1 HDMI, and USB controls,
+For the 163 MHz hardware demo with LPDDR4x, P1 HDMI, and USB controls,
 see [Playable Doom on the Ti375](playable/README.md).
 
 This single-clock core-and-cache timing harness targets the Ti375C529

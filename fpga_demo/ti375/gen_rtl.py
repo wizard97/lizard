@@ -37,10 +37,12 @@ def configure_core(args):
         DIV_NSTEPS=32,
         PREDICTOR_MODE=args.predictor,
         LATE_DIRECTION_PREDICTOR=args.direction_predictor,
+        PERCEPTRON_LOOKAHEAD=args.perceptron_lookahead,
         SPLIT_BRANCH_RESOLUTION=args.split_branch_resolution or args.predictor != 'baseline',
         RAS_BRAM=args.ras_mode != 'registers',
         FAST_BTB_INDEX_BITS=args.fast_btb_bits,
         FAST_BTB_RAW_INDEX=args.fast_btb_raw_index,
+        FAST_BTB_BRAM=args.fast_btb_bram,
         LATE_BTB_INDEX_BITS=args.late_btb_bits,
     )
     if args.profile == 'doom32':
@@ -131,10 +133,20 @@ def main():
     parser.add_argument('--perceptron-weight-bits', type=int, choices=range(3, 13))
     parser.add_argument('--perceptron-histories', type=perceptron_histories)
     parser.add_argument('--perceptron-threshold', type=int)
+    parser.add_argument('--perceptron-lookahead', choices=('off', 'decode', 'response'),
+                        default='off')
     parser.add_argument('--fast-btb-bits', type=int, choices=range(5, 11), default=7)
     parser.add_argument('--fast-btb-raw-index', action='store_true')
+    parser.add_argument('--fast-btb-bram', action='store_true',
+                        help='Read the fast BTB in parallel with the I-cache')
     parser.add_argument('--late-btb-bits', type=int, choices=(0, 8, 9, 10, 11, 12), default=10)
     args = parser.parse_args()
+    if args.perceptron_lookahead != 'off' and not (
+            args.fast_btb_bram and args.predictor == 'gshare-precompute' and
+            args.direction_predictor == 'hashed-perceptron'):
+        parser.error('Perceptron lookahead requires the parallel BTB and precomputed targets')
+    if args.fast_btb_bram and args.predictor == 'baseline':
+        parser.error('--fast-btb-bram requires a pipelined predictor')
     if args.ras_mode is None:
         args.ras_mode = 'early-bram' if args.predictor == 'gshare-precompute' else 'registers'
     if args.ras_mode != 'registers' and args.predictor == 'baseline':

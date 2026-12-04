@@ -3,7 +3,7 @@
 | Target | Build |
 |---|---|
 | [Colorlight i9 v7.2 (ECP5)](ecp5/README.md) | Playable Doom with SDRAM, SPI boot, buttons, framebuffer DMA and DVI-over-HDMI |
-| [Efinix Ti375C529](ti375/playable/README.md) | Playable Doom at 160 MHz with LPDDR4x, P1 HDMI, and USB controls |
+| [Efinix Ti375C529](ti375/playable/README.md) | Playable Doom at 163 MHz with LPDDR4x, P1 HDMI, and USB controls |
 
 Each demo generates the core from this checkout and provides
 `make bitstream` and `make sim` targets. The Ti375 also has a
