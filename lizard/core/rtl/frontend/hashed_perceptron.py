@@ -76,7 +76,7 @@ class HashedPerceptronPredictor(Model):
   """One synchronous prediction read and one training read per history bank."""
 
   def __init__(s, Ram, index_bits, weight_bits, histories, threshold,
-               capture_bits, address_bits, clear_bits):
+               capture_bits, address_bits, clear_bits, lookahead='off'):
     history_bits = max(histories)
     bank_count = len(histories)
     word_bits = address_bits - 2
@@ -99,6 +99,19 @@ class HashedPerceptronPredictor(Model):
     s.taken = OutPort(1)
 
     s.history = Wire(history_bits)
+    if lookahead != 'off':
+      s.lookahead_pc = InPort(XLEN)
+      s.lookahead_history = Wire(history_bits)
+
+      @s.combinational
+      def advance_history():
+        # Use the history that will be current after the request edge.
+        if s.reset or s.clear:
+          s.lookahead_history.v = 0
+        elif s.train:
+          s.lookahead_history.v = (s.history << 1) | zext(s.train_taken, history_bits)
+        else:
+          s.lookahead_history.v = s.history
     s.train_history = Wire(history_bits)
     s.capture_index = Wire(capture_bits)
     s.restore_index = Wire(capture_bits)
@@ -133,9 +146,13 @@ class HashedPerceptronPredictor(Model):
         s.train_history.v = s.history
 
     for bank, table in enumerate(s.banks):
-      s.connect(table.read_pc, s.read_pc)
       s.connect(table.train_pc, s.train_pc)
-      s.connect(table.read_history, s.history)
+      if lookahead != 'off':
+        s.connect(table.read_pc, s.lookahead_pc)
+        s.connect(table.read_history, s.lookahead_history)
+      else:
+        s.connect(table.read_pc, s.read_pc)
+        s.connect(table.read_history, s.history)
       s.connect(table.train_history, s.train_history)
       s.connect(table.initializing, s.clearing)
       s.connect(table.initial_index, s.clear_cycle[0:index_bits])
@@ -165,9 +182,24 @@ class HashedPerceptronPredictor(Model):
         s.predict_sum[node].v = s.predict_sum[left] + s.predict_sum[right]
         s.train_sum[node].v = s.train_sum[left] + s.train_sum[right]
 
+    if lookahead == 'decode':
+      @s.tick_rtl
+      def latch_direction():
+        if s.read_accept and s.read_conditional:
+          s.taken.n = not s.predict_sum[1][score_bits - 1]
+    else:
+      @s.combinational
+      def output_prediction():
+        s.taken.v = not s.predict_sum[1][score_bits - 1]
+    if lookahead == 'response':
+      s.response_valid = OutPort(1)
+
+      @s.combinational
+      def response_state():
+        s.response_valid.v = not s.clearing and not s.reset and not s.clear
+
     @s.combinational
-    def output_prediction():
-      s.taken.v = not s.predict_sum[1][score_bits - 1]
+    def grade_training():
       negative = Bits(1, 0)
       negative = s.train_sum[1][score_bits - 1]
       low_confidence = Bits(1, 0)
@@ -182,6 +214,9 @@ class HashedPerceptronPredictor(Model):
     def write_bank():
       s.write_bank.v = (s.clearing or s.update_weights) and not s.reset and not s.clear
 
+    s.decode_correction = Wire(1)
+    s.connect(s.decode_correction, int(lookahead != 'response'))
+
     @s.tick_rtl
     def track_history():
       if s.reset or s.clear:
@@ -193,7 +228,7 @@ class HashedPerceptronPredictor(Model):
         for entry in range(capture_count):
           s.saved_valid[entry].n = 0
       else:
-        s.valid.n = s.read_accept and s.read_conditional and not s.clearing
+        s.valid.n = s.decode_correction and s.read_accept and s.read_conditional and not s.clearing
         s.update_valid.n = s.train and not s.clearing
         if s.clearing:
           s.clear_cycle.n = s.clear_cycle + 1

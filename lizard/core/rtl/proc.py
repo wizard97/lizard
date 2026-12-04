@@ -207,6 +207,9 @@ class Proc(Model):
     s.connect_m(s.btb.read, s.fetch.btb_read)
     if NATIVE_CORE and FAST_BTB_BRAM:
       s.connect(s.btb.fast_btb_pc, s.fetch.fast_btb_pc)
+    if NATIVE_CORE and PERCEPTRON_LOOKAHEAD == 'response':
+      s.connect(s.btb.early_direction_valid, s.fetch.early_direction_valid)
+      s.connect(s.btb.early_taken_direction, s.fetch.early_taken_direction)
     if NATIVE_CORE and PREDICTOR_MODE != 'baseline':
       for name in ('late_direction_valid', 'late_taken', 'late_target_valid',
                    'late_target', 'late_ras_used'):

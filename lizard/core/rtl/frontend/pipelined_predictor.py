@@ -2,7 +2,7 @@ from pymtl import *
 from lizard.config.general import (
     ILEN, XLEN, LATE_DIRECTION_PREDICTOR, PERCEPTRON_INDEX_BITS,
     PERCEPTRON_WEIGHT_BITS, PERCEPTRON_HISTORIES, PERCEPTRON_THRESHOLD,
-    PERCEPTRON_CLEAR_BITS)
+    PERCEPTRON_CLEAR_BITS, PERCEPTRON_LOOKAHEAD)
 from lizard.core.rtl.frontend.branch_predictor import ReturnAddressStack
 from lizard.core.rtl.frontend.hashed_perceptron import HashedPerceptronPredictor
 from lizard.util.rtl.interface import UseInterface
@@ -385,7 +385,14 @@ class PipelinedBranchPredictor(Model):
         s.direction = HashedPerceptronPredictor(
             PredictorRAM, PERCEPTRON_INDEX_BITS, PERCEPTRON_WEIGHT_BITS,
             PERCEPTRON_HISTORIES, PERCEPTRON_THRESHOLD, capture_bits,
-            address_bits, PERCEPTRON_CLEAR_BITS)
+            address_bits, PERCEPTRON_CLEAR_BITS, PERCEPTRON_LOOKAHEAD)
+        if PERCEPTRON_LOOKAHEAD != 'off':
+          s.connect(s.direction.lookahead_pc, s.fast_btb_pc)
+        if PERCEPTRON_LOOKAHEAD == 'response':
+          s.early_direction_valid = OutPort(1)
+          s.early_taken_direction = OutPort(1)
+          s.connect(s.early_direction_valid, s.direction.response_valid)
+          s.connect(s.early_taken_direction, s.direction.taken)
       else:
         assert LATE_DIRECTION_PREDICTOR == 'gshare'
         s.direction = LateDirectionPredictor(direction_bits, history_bits,

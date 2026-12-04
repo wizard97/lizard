@@ -233,19 +233,58 @@ class Fetch(Model):
       elif s.advance_f0:
         s.redirect_pending.n = 0
 
-    @s.combinational
-    def handle_redirect():
-      s.btb_read_key.v = s.pc.read_data
-      s.drop_unit.drop_call.v = s.launch_redirect and s.in_flight.read_data
-      s.pc.write_call.v = s.advance_f0
-      if s.launch_redirect:
-        s.pc.write_data.v = s.launch_target
-      elif s.redirect_pending:
-        s.pc.write_data.v = s.redirect_address
-      elif s.btb_read_valid and enable_btb:
-        s.pc.write_data.v = s.btb_read_value
-      else:
-        s.pc.write_data.v = s.pc.read_data + ilen_bytes
+    if NATIVE_CORE and PERCEPTRON_LOOKAHEAD == 'response':
+      s.early_direction_valid = InPort(1)
+      s.early_taken_direction = InPort(1)
+      s.early_conditional = Wire(1)
+      s.early_direction_pc = Wire(xlen)
+      s.early_override = Wire(1)
+
+      @s.combinational
+      def select_conditional_target():
+        # The instruction is usable only when the old fetch is being accepted.
+        s.early_conditional.v = (s.early_direction_valid and s.advance_f1 and
+                                 s.drop_unit.output_data.stat == MemMsgStatus.OK and
+                                 s.inst_from_mem[0:7] == 0x63)
+        if s.early_taken_direction:
+          s.early_direction_pc.v = s.pc.read_data + s.late_immediate.decode_imm
+        else:
+          s.early_direction_pc.v = s.pc.read_data + ilen_bytes
+
+      @s.combinational
+      def handle_redirect():
+        s.btb_read_key.v = s.pc.read_data
+        s.drop_unit.drop_call.v = s.launch_redirect and s.in_flight.read_data
+        s.pc.write_call.v = s.advance_f0
+        guess = Bits(xlen, 0)
+        if s.btb_read_valid and enable_btb:
+          guess = s.btb_read_value
+        else:
+          guess = s.pc.read_data + ilen_bytes
+        s.early_override.v = 0
+        if s.launch_redirect:
+          s.pc.write_data.v = s.launch_target
+        elif s.redirect_pending:
+          s.pc.write_data.v = s.redirect_address
+        elif s.early_conditional:
+          s.pc.write_data.v = s.early_direction_pc
+          s.early_override.v = s.early_direction_pc != guess
+        else:
+          s.pc.write_data.v = guess
+    else:
+      @s.combinational
+      def handle_redirect():
+        s.btb_read_key.v = s.pc.read_data
+        s.drop_unit.drop_call.v = s.launch_redirect and s.in_flight.read_data
+        s.pc.write_call.v = s.advance_f0
+        if s.launch_redirect:
+          s.pc.write_data.v = s.launch_target
+        elif s.redirect_pending:
+          s.pc.write_data.v = s.redirect_address
+        elif s.btb_read_valid and enable_btb:
+          s.pc.write_data.v = s.btb_read_value
+        else:
+          s.pc.write_data.v = s.pc.read_data + ilen_bytes
 
     s.connect(s.in_flight.write_data, 1)
     s.connect(s.in_flight.write_call, s.advance_f0)
