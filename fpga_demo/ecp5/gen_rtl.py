@@ -33,6 +33,18 @@ def stabilize_module_names(model, aliases, preserve_legacy_names):
         stabilize_module_names(child, aliases, preserve_legacy_names)
 
 
+def perceptron_histories(value):
+    try:
+        histories = tuple(int(item) for item in value.split(','))
+    except ValueError:
+        raise argparse.ArgumentTypeError('Expected comma-separated integer history lengths')
+    if not 2 <= len(histories) <= 8 or tuple(sorted(set(histories))) != histories:
+        raise argparse.ArgumentTypeError('Expected two to eight increasing history lengths')
+    if histories[0] != 0 or not 2 <= histories[-1] <= 64:
+        raise argparse.ArgumentTypeError('Start with a zero-history bank and use 2 to 64 history bits')
+    return histories
+
+
 parser = argparse.ArgumentParser()
 parser.add_argument('--issue', type=int, default=16)
 parser.add_argument('--mem-issue', type=int, default=8)
@@ -66,6 +78,18 @@ parser.add_argument('--predictor', choices=('baseline', 'fast', 'gshare',
                     'gshare-btb', 'gshare-direct', 'gshare-precompute'), default='baseline')
 parser.add_argument('--fast-btb-bits', type=int, choices=range(5, 11), default=7)
 parser.add_argument('--fast-btb-raw-index', action='store_true')
+parser.add_argument('--fast-btb-bram', action='store_true',
+                    help='read the fast BTB in parallel with the I-cache')
+parser.add_argument('--force-predictor-ebr', action='store_true',
+                    help='map the fast BTB and perceptron weights to ECP5 block RAM')
+parser.add_argument('--direction-predictor', choices=('gshare', 'hashed-perceptron'),
+                    default='gshare')
+parser.add_argument('--perceptron-index-bits', type=int, choices=range(4, 13))
+parser.add_argument('--perceptron-weight-bits', type=int, choices=range(3, 13))
+parser.add_argument('--perceptron-histories', type=perceptron_histories)
+parser.add_argument('--perceptron-threshold', type=int)
+parser.add_argument('--perceptron-lookahead', choices=('off', 'decode', 'response'),
+                    default='off')
 parser.add_argument('--late-btb-bits', type=int, choices=range(0, 13), default=8)
 parser.add_argument('--ras-mode', choices=('registers', 'early-bram'), default='registers')
 parser.add_argument('--split-branch-resolution', action='store_true')
@@ -97,6 +121,16 @@ if profile_args.profile:
 args = parser.parse_args()
 if args.predictor != 'baseline' and (not args.native or args.no_btb):
     parser.error('Pipelined prediction requires the native core and BTB.')
+if args.fast_btb_bram and args.predictor == 'baseline':
+    parser.error('Parallel BRAM lookup requires a pipelined predictor.')
+if args.force_predictor_ebr and not args.fast_btb_bram:
+    parser.error('Forced predictor EBRs require the parallel BTB.')
+if args.direction_predictor == 'hashed-perceptron' and args.predictor in ('baseline', 'fast'):
+    parser.error('The hashed perceptron needs a pipelined late direction predictor.')
+if args.perceptron_lookahead != 'off' and not (
+        args.fast_btb_bram and args.predictor == 'gshare-precompute' and
+        args.direction_predictor == 'hashed-perceptron'):
+    parser.error('Perceptron lookahead requires the parallel BTB and precomputed targets.')
 if args.ras_mode == 'early-bram' and args.predictor == 'baseline':
     parser.error('BRAM RAS mode requires a pipelined predictor.')
 if args.predictor not in ('baseline', 'fast') and not (
@@ -147,6 +181,21 @@ if args.native:
     general.SPLIT_BRANCH_RESOLUTION = args.split_branch_resolution or args.predictor != 'baseline'
     general.FAST_BTB_INDEX_BITS = args.fast_btb_bits
     general.FAST_BTB_RAW_INDEX = args.fast_btb_raw_index
+    general.FAST_BTB_BRAM = args.fast_btb_bram
+    general.LATE_DIRECTION_PREDICTOR = args.direction_predictor
+    general.PERCEPTRON_LOOKAHEAD = args.perceptron_lookahead
+    if args.direction_predictor == 'hashed-perceptron':
+        for name, value in (
+            ('PERCEPTRON_INDEX_BITS', args.perceptron_index_bits),
+            ('PERCEPTRON_WEIGHT_BITS', args.perceptron_weight_bits),
+            ('PERCEPTRON_HISTORIES', args.perceptron_histories),
+            ('PERCEPTRON_THRESHOLD', args.perceptron_threshold),
+        ):
+            if value is not None:
+                setattr(general, name, value)
+        score_bits = general.PERCEPTRON_WEIGHT_BITS + clog2(len(general.PERCEPTRON_HISTORIES)) + 1
+        if not 0 <= general.PERCEPTRON_THRESHOLD < 1 << (score_bits - 1):
+            parser.error('The perceptron training threshold must fit its signed score.')
     general.LATE_BTB_INDEX_BITS = args.late_btb_bits
     general.RAS_BRAM = args.ras_mode == 'early-bram'
     general.MUL_NSTAGES = args.multiply_stages
@@ -219,7 +268,7 @@ rtl = re.sub(r'\b(?:wire|reg)\b', 'logic', source.getvalue())
 rtl = re.sub(r'^`default_nettype[^\n]*\n', '', rtl, flags=re.M)
 if args.predictor != 'baseline':
     from fpga_demo.predictor_ram import map_predictor_memories
-    rtl = map_predictor_memories(rtl, cpu.btb)
+    rtl = map_predictor_memories(rtl, cpu.btb, force_frontend_block=args.force_predictor_ebr)
 if args.split_ports:
     from fpga_demo.rtl_ports import add_board_ports
     rtl = add_board_ports(rtl)

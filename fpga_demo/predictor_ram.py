@@ -1,8 +1,8 @@
-"""Lower the synchronous predictor memories to inferred or Ti375 block RAM."""
+"""Lower the synchronous predictor memories for the FPGA synthesis flows."""
 import re
 
 
-def map_predictor_ram(rtl, name, index_bits, data_bits):
+def map_predictor_ram(rtl, name, index_bits, data_bits, force_block=False):
     if data_bits == 2 or index_bits == 12:
         lane, address_width = 2, 12
     elif index_bits == 11:
@@ -43,7 +43,7 @@ def map_predictor_ram(rtl, name, index_bits, data_bits):
         );
     end
 `else
-    reg [{data_msb}:0] words [0:{last_row}];
+    {ram_style}reg [{data_msb}:0] words [0:{last_row}];
     reg [{data_msb}:0] read_word;
     assign read_data$000 = read_word;
     always @(posedge clk) begin
@@ -53,6 +53,7 @@ def map_predictor_ram(rtl, name, index_bits, data_bits):
     end
 `endif
 endmodule""".format(
+        ram_style='(* ram_style = "block" *) ' if force_block else '',
         name=name, index_msb=index_bits - 1, data_msb=data_bits - 1,
         packed_msb=lanes * lane - 1, write_word=extend('write_data$000', pad_data),
         lanes=lanes, lane_width=lane, last_row=depth - 1,
@@ -65,17 +66,24 @@ endmodule""".format(
     return replaced
 
 
-def map_predictor_memories(rtl, predictor):
+def map_predictor_memories(rtl, predictor, force_frontend_block=False):
     memories = []
+    forced = set()
     if hasattr(predictor, 'direction'):
         # The prediction and training copies use the same RAM module.
         direction = predictor.direction
         if hasattr(direction, 'banks'):
-            memories.append(direction.banks[0].predict_ram.ram)
+            weights = direction.banks[0].predict_ram.ram
+            memories.append(weights)
+            if force_frontend_block:
+                forced.add(weights.class_name)
         else:
             memories.append(direction.predict_ram.ram)
     if hasattr(predictor, 'fast_target_ram'):
-        memories.extend((predictor.fast_target_ram.ram, predictor.fast_counter_ram.ram))
+        fast = (predictor.fast_target_ram.ram, predictor.fast_counter_ram.ram)
+        memories.extend(fast)
+        if force_frontend_block:
+            forced.update(memory.class_name for memory in fast)
     if hasattr(predictor, 'jump_targets'):
         memories.append(predictor.jump_targets.ram.ram)
     if hasattr(predictor.ras, 'checkpoint_ram'):
@@ -83,5 +91,6 @@ def map_predictor_memories(rtl, predictor):
     for memory in memories:
         rtl = map_predictor_ram(rtl, memory.class_name,
                                 memory.interface.Addr.nbits,
-                                memory.interface.Data.nbits)
+                                memory.interface.Data.nbits,
+                                force_block=memory.class_name in forced)
     return rtl
