@@ -203,7 +203,7 @@ class PipelinedBranchPredictor(Model):
   def __init__(s, interface, target_bits, direction_bits, history_bits,
                ras_depth, snapshot_bits, capture_bits, late_target_bits,
                raw_index=False, address_bits=23, indirect_targets_only=False,
-               ras_bram=False):
+               ras_bram=False, fast_btb_bram=False):
     UseInterface(s, interface)
     key_hi = 2 + target_bits
     key_end = key_hi + target_bits
@@ -225,7 +225,6 @@ class PipelinedBranchPredictor(Model):
     s.target_lookup = Wire(target_bits)
     s.target_update = Wire(target_bits)
     s.tags = [Wire(tag_bits) for _ in range(entries)]
-    s.targets = [Wire(word_bits) for _ in range(entries)]
     s.valid = [Wire(1) for _ in range(entries)]
     s.counters = [Wire(2) for _ in range(entries)]
     s.kind = [Wire(1) for _ in range(entries)]
@@ -237,49 +236,124 @@ class PipelinedBranchPredictor(Model):
     s.early_taken = Wire(1)
     s.read_conditional = Wire(1)
 
-    if raw_index:
-      @s.combinational
-      def target_index():
-        s.target_lookup.v = s.read_key[2:key_hi]
-        s.target_update.v = s.write_key[2:key_hi]
-    else:
-      @s.combinational
-      def target_index():
-        s.target_lookup.v = s.read_key[2:key_hi] ^ s.read_key[key_hi:key_end]
-        s.target_update.v = s.write_key[2:key_hi] ^ s.write_key[key_hi:key_end]
+    if fast_btb_bram:
+      s.fast_btb_pc = InPort(XLEN)
+      s.request_index = Wire(target_bits)
+      target_entry_bits = word_bits + tag_bits + 1
+      s.fast_target_ram = PredictorRAM(target_bits, target_entry_bits)
+      s.fast_counter_ram = PredictorRAM(target_bits, 2)
 
-    @s.combinational
-    def lookup():
-      s.key_supported.v = (s.write_key >> address_bits) == 0 and s.write_key[0:2] == 0
-      s.target_supported.v = (s.write_value >> address_bits) == 0 and s.write_value[0:2] == 0
-      s.update_match.v = (s.valid[s.target_update] and
-                          s.tags[s.target_update] == s.write_key[key_hi:address_bits])
-      s.target_hit.v = (s.valid[s.target_lookup] and
-                        s.tags[s.target_lookup] == s.read_key[key_hi:address_bits] and
-                        (s.read_key >> address_bits) == 0 and s.read_key[0:2] == 0)
-      s.target_word.v = s.targets[s.target_lookup]
-      s.early_taken.v = not s.kind[s.target_lookup] or (s.counters[s.target_lookup] >> 1) != 0
-      s.read_conditional.v = s.read_inst[0:7] == 0x63
+      if raw_index:
+        @s.combinational
+        def target_index():
+          s.request_index.v = s.fast_btb_pc[2:key_hi]
+          s.target_update.v = s.write_key[2:key_hi]
+      else:
+        @s.combinational
+        def target_index():
+          s.request_index.v = s.fast_btb_pc[2:key_hi] ^ s.fast_btb_pc[key_hi:key_end]
+          s.target_update.v = s.write_key[2:key_hi] ^ s.write_key[key_hi:key_end]
+      s.connect(s.fast_target_ram.read_addr, s.request_index)
+      s.connect(s.fast_counter_ram.read_addr, s.request_index)
+      s.connect(s.fast_target_ram.write_addr, s.target_update)
+      s.connect(s.fast_counter_ram.write_addr, s.target_update)
 
-    @s.tick_rtl
-    def train_early():
-      if s.reset or s.clear_call:
-        for entry in range(entries):
-          s.valid[entry].n = 0
-      elif s.write_call and s.key_supported:
-        if not s.write_remove and s.target_supported:
+      @s.combinational
+      def lookup():
+        word = s.fast_target_ram.read_data
+        s.target_hit.v = (s.valid[s.target_lookup] and
+                          word[word_bits:word_bits + tag_bits] == s.read_key[key_hi:address_bits] and
+                          (s.read_key >> address_bits) == 0 and s.read_key[0:2] == 0)
+        s.target_word.v = word[0:word_bits]
+        s.early_taken.v = not word[target_entry_bits - 1] or s.fast_counter_ram.read_data[1]
+        s.read_conditional.v = s.read_inst[0:7] == 0x63
+
+      @s.combinational
+      def train_ports():
+        # The backend can inspect its own entry while the BRAM serves fetch.
+        s.key_supported.v = (s.write_key >> address_bits) == 0 and s.write_key[0:2] == 0
+        s.target_supported.v = (s.write_value >> address_bits) == 0 and s.write_value[0:2] == 0
+        s.update_match.v = (s.valid[s.target_update] and
+                            s.tags[s.target_update] == s.write_key[key_hi:address_bits])
+        train = s.write_call and s.key_supported and not s.reset and not s.clear_call
+        old_counter = s.counters[s.target_update]
+        install = train and not s.write_remove and s.target_supported
+        decrement = (train and s.write_remove and s.conditional and
+                     s.update_match and old_counter != 0)
+        s.fast_target_ram.write_call.v = install
+        s.fast_target_ram.write_data.v = concat(s.conditional,
+                                                s.write_key[key_hi:address_bits],
+                                                s.write_value[2:address_bits])
+        s.fast_counter_ram.write_call.v = install or decrement
+        if install:
+          if not s.update_match or s.kind[s.target_update] != s.conditional:
+            s.fast_counter_ram.write_data.v = 2
+          elif old_counter == 3:
+            s.fast_counter_ram.write_data.v = 3
+          else:
+            s.fast_counter_ram.write_data.v = old_counter + 1
+        else:
+          s.fast_counter_ram.write_data.v = old_counter - 1
+
+      @s.tick_rtl
+      def train_early():
+        s.target_lookup.n = s.request_index
+        if s.reset or s.clear_call:
+          for entry in range(entries):
+            s.valid[entry].n = 0
+        elif s.fast_target_ram.write_call:
           s.valid[s.target_update].n = 1
           s.tags[s.target_update].n = s.write_key[key_hi:address_bits]
-          s.targets[s.target_update].n = s.write_value[2:address_bits]
           s.kind[s.target_update].n = s.conditional
-          if not s.update_match or s.kind[s.target_update] != s.conditional:
-            s.counters[s.target_update].n = 2
-          elif s.counters[s.target_update] != 3:
-            s.counters[s.target_update].n = s.counters[s.target_update] + 1
-        elif not s.write_remove and s.update_match:
+        elif s.write_call and s.key_supported and not s.write_remove and s.update_match:
           s.valid[s.target_update].n = 0
-        elif s.conditional and s.update_match and s.counters[s.target_update] != 0:
-          s.counters[s.target_update].n = s.counters[s.target_update] - 1
+        if s.fast_counter_ram.write_call:
+          s.counters[s.target_update].n = s.fast_counter_ram.write_data
+    else:
+      s.targets = [Wire(word_bits) for _ in range(entries)]
+      if raw_index:
+        @s.combinational
+        def target_index():
+          s.target_lookup.v = s.read_key[2:key_hi]
+          s.target_update.v = s.write_key[2:key_hi]
+      else:
+        @s.combinational
+        def target_index():
+          s.target_lookup.v = s.read_key[2:key_hi] ^ s.read_key[key_hi:key_end]
+          s.target_update.v = s.write_key[2:key_hi] ^ s.write_key[key_hi:key_end]
+
+      @s.combinational
+      def lookup():
+        s.key_supported.v = (s.write_key >> address_bits) == 0 and s.write_key[0:2] == 0
+        s.target_supported.v = (s.write_value >> address_bits) == 0 and s.write_value[0:2] == 0
+        s.update_match.v = (s.valid[s.target_update] and
+                            s.tags[s.target_update] == s.write_key[key_hi:address_bits])
+        s.target_hit.v = (s.valid[s.target_lookup] and
+                          s.tags[s.target_lookup] == s.read_key[key_hi:address_bits] and
+                          (s.read_key >> address_bits) == 0 and s.read_key[0:2] == 0)
+        s.target_word.v = s.targets[s.target_lookup]
+        s.early_taken.v = not s.kind[s.target_lookup] or (s.counters[s.target_lookup] >> 1) != 0
+        s.read_conditional.v = s.read_inst[0:7] == 0x63
+
+      @s.tick_rtl
+      def train_early():
+        if s.reset or s.clear_call:
+          for entry in range(entries):
+            s.valid[entry].n = 0
+        elif s.write_call and s.key_supported:
+          if not s.write_remove and s.target_supported:
+            s.valid[s.target_update].n = 1
+            s.tags[s.target_update].n = s.write_key[key_hi:address_bits]
+            s.targets[s.target_update].n = s.write_value[2:address_bits]
+            s.kind[s.target_update].n = s.conditional
+            if not s.update_match or s.kind[s.target_update] != s.conditional:
+              s.counters[s.target_update].n = 2
+            elif s.counters[s.target_update] != 3:
+              s.counters[s.target_update].n = s.counters[s.target_update] + 1
+          elif not s.write_remove and s.update_match:
+            s.valid[s.target_update].n = 0
+          elif s.conditional and s.update_match and s.counters[s.target_update] != 0:
+            s.counters[s.target_update].n = s.counters[s.target_update] - 1
 
     s.ras = ReturnAddressStack(ras_depth, address_bits, snapshot_bits,
                                PredictorRAM if ras_bram else None)

@@ -308,6 +308,15 @@ class Fetch(Model):
     def write_addr():
       s.mem_send_msg.addr.v = s.pc.write_data
 
+    if NATIVE_CORE and FAST_BTB_BRAM:
+      s.fast_btb_pc = OutPort(xlen)
+
+      @s.combinational
+      def look_ahead_btb():
+        # Repeat the current read while its I-cache response is pending.
+        # Training can replace that entry even while fetch is held.
+        s.fast_btb_pc.v = s.pc.write_data if s.advance_f0 else s.pc.read_data
+
     s.connect(s.mem_send_msg.len_, ilen_bytes)
     # can only send it if advancing
     s.connect(s.mem_send_call, s.advance_f0)

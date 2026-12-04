@@ -190,7 +190,7 @@ class Proc(Model):
           HISTORY_BITS, RAS_DEPTH, RAS_SNAPSHOT_BITS, HISTORY_CAPTURE_BITS,
           target_bits, FAST_BTB_RAW_INDEX,
           indirect_targets_only=PREDICTOR_MODE == 'gshare-precompute',
-          ras_bram=RAS_BRAM)
+          ras_bram=RAS_BRAM, fast_btb_bram=FAST_BTB_BRAM)
     elif NATIVE_CORE:
       s.btb = BranchPredictor(CAMInterface(XLEN, XLEN), BTB_INDEX_BITS,
                               DIRECTION_INDEX_BITS, HISTORY_BITS, RAS_DEPTH,
@@ -205,6 +205,8 @@ class Proc(Model):
     s.connect_m(s.mb_send_0, s.fetch.mem_send)
     s.connect_m(s.cflow.check_redirect, s.fetch.check_redirect)
     s.connect_m(s.btb.read, s.fetch.btb_read)
+    if NATIVE_CORE and FAST_BTB_BRAM:
+      s.connect(s.btb.fast_btb_pc, s.fetch.fast_btb_pc)
     if NATIVE_CORE and PREDICTOR_MODE != 'baseline':
       for name in ('late_direction_valid', 'late_taken', 'late_target_valid',
                    'late_target', 'late_ras_used'):
