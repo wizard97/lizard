@@ -50,37 +50,50 @@ ports. `CACHE=classic REQUEST_BYPASS=1` lets the older D-cache accept an
 incoming request directly when the request FIFO is empty. The
 [legacy guide](legacy.md) records earlier scratchpad and arithmetic experiments.
 
-## Board measurements
+## Default 32.5 MHz build
 
-The default full-board replay reached **18.99 FPS at 32.5 MHz**. The
-core uses six integer and four memory issue entries, an eight-entry ROB,
-and 40 physical registers. The predictor uses a 64-entry raw-PC fast BTB,
-256 late gshare counters with two history bits, 32 history captures, a
-256-entry late indirect target table, and a four-entry RAS with 16
-synchronous recovery snapshots. The board enables early LSU wakeup and
-keeps the classic D-cache's empty request FIFO bypass. The 16 KiB I-cache
-uses the same four-way RTL as the Ti375 with 16-byte lines. The D-cache is
-16 KiB.
+The core uses six integer and four memory issue entries, an eight-entry
+ROB, and 40 physical registers. The 64-entry fast BTB reads in parallel
+with the I-cache. Four perceptron banks of 128 signed 7-bit weights use
+history lengths 0, 4, 12, and 24 and a training threshold of 16.
+The predictor can override conditional branch direction in decode.
+The fast BTB and perceptron weight tables map to ECP5 block RAM.
+The predictor retains a 256-entry late indirect target table and a
+four-entry RAS with 16 synchronous recovery snapshots.
 
-Seed 11 closed every clock constraint with **36.07 MHz** routed CPU
-Fmax and **+3.045 ns** CPU setup slack, using **33,841 logic cells
-(77.2%)**, **96 of 108 BRAMs**, and **16 DSPs**. At the same PLL clock,
-the same core with the direct-mapped I-cache reached **18.35 FPS** and
-**34.21 MHz** Fmax, using 36,244 logic cells and 93 BRAMs. The
-28-workload throughput geomean improved by **3.86%**.
-The RV64 Dhrystone replay reached **0.704 IPC** and **1.279 DMIPS/MHz**.
-The 31.5 MHz release measured **17.67 FPS**.
-
-For a store queue forwarding trial, append `--store-load-forwarding`
-to `CPU_ARGS` for the 32.5 MHz profile. It improved LZ4 throughput
-by **1.46%** and the 28-workload geomean by **0.11%**, with Doom at
-**18.99 FPS** in both builds. The option raises mapped logic use to
-36,502 cells, so the playable default keeps it disabled.
+The board enables early LSU wakeup and the classic D-cache's empty
+request FIFO bypass. Both caches are 16 KiB with 16-byte lines.
+The I-cache uses the shared four-way RTL.
 
 ```bash
-make -C fpga_demo/ecp5 bitstream sim flash BUILD=build-fast CLOCK=32.5 JOBS=2 SEED=11 \
+make -C fpga_demo/ecp5 bitstream sim flash BUILD=build-fast CLOCK=32.5 JOBS=4 SEED=11 \
     DOOM_SRC="$DOOM_SRC" WAD="$WAD"
 ```
+
+Seed 11 met all clock constraints with a routed CPU Fmax of
+**36.16 MHz**. The board image runs at **32.5 MHz**.
+Doom reached **19.19 FPS** in the full-board replay. The 28-workload
+throughput geomean improved by **3.99%** and Embench-IoT throughput
+improved by **4.78%** at the same clock.
+
+| 32.5 MHz profile | Routed Fmax | Logic cells | BRAMs | DSPs | Doom FPS | RV64 Dhrystone IPC | DMIPS/MHz |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hashed perceptron (default) | 36.16 MHz | 34,442 (78.5%) | 106 / 108 | 16 | 19.19 | 0.710 | 1.292 |
+| Gshare reference | 36.07 MHz | 33,841 (77.2%) | 96 / 108 | 16 | 18.99 | 0.704 | 1.279 |
+
+Use `DIRECTION_PREDICTOR=gshare` with a separate `BUILD` directory
+to reproduce the earlier 32.5 MHz profile. Its fast BTB uses raw PC bits.
+The direct-mapped I-cache and split D-cache variants default to gshare.
+The 31.5 MHz reference replay reached **17.67 FPS**.
+
+## Earlier builds
+
+With the gshare profile at 32.5 MHz, the direct-mapped I-cache reached
+18.35 FPS and 34.21 MHz Fmax with 36,244 logic cells and 93 BRAMs.
+Moving to the four-way I-cache improved the 28-workload geomean by 3.86%.
+In a separate gshare trial, core store forwarding improved LZ4 throughput
+by 1.46% and the suite geomean by 0.11%, with Doom at 18.99 FPS in both
+builds. The store-forwarding trial used 36,502 logic cells.
 
 The archived reference uses `CLOCK=35 CACHE=classic REQUEST_BYPASS=0
 ICACHE_INDEX=10 DCACHE_INDEX=10 CPU_ARGS='--profile 35'`. This gives a

@@ -29,11 +29,28 @@ ICACHE_LINE_BITS ?= 4
 DCACHE_INDEX ?= 10
 CACHE ?= classic
 ifeq ($(CLOCK),32.5)
-JOBS ?= 2
 REQUEST_BYPASS ?= 1
 ICACHE_WAYS ?= 4
 ICACHE_RTL ?= ../ti375/lizard_icache.sv
-CPU_ARGS ?= --profile 35 --mem-issue 4 --prioritize-store-addresses --alu-issue-time-wakeup --buffered-load-forwarding --writeback oldest --early-load-wakeup --predictor gshare-precompute --fast-btb-bits 6 --fast-btb-raw-index --direction-bits 8 --history-bits 2 --history-capture-bits 5 --late-btb-bits 8 --ras-mode early-bram
+DIRECTION_PREDICTOR ?= $(if $(and $(filter classic,$(CACHE)),$(filter 4,$(ICACHE_WAYS))),hashed-perceptron,gshare)
+FAST_BTB_ARGS := --fast-btb-bits 6
+ifeq ($(DIRECTION_PREDICTOR),hashed-perceptron)
+JOBS ?= 4
+PREDICTOR_ARGS := --fast-btb-bram --direction-predictor hashed-perceptron \
+                  --perceptron-index-bits 7 --perceptron-weight-bits 7 \
+                  --perceptron-histories 0,4,12,24 --perceptron-threshold 16 \
+                  --perceptron-lookahead decode --force-predictor-ebr
+else ifeq ($(DIRECTION_PREDICTOR),gshare)
+JOBS ?= 2
+FAST_BTB_ARGS += --fast-btb-raw-index
+PREDICTOR_ARGS :=
+else
+$(error DIRECTION_PREDICTOR must be hashed-perceptron or gshare)
+endif
+CPU_ARGS ?= $(strip --profile 35 --mem-issue 4 --prioritize-store-addresses --alu-issue-time-wakeup \
+            --buffered-load-forwarding --writeback oldest --early-load-wakeup \
+            --predictor gshare-precompute $(FAST_BTB_ARGS) --direction-bits 8 --history-bits 2 \
+            --history-capture-bits 5 --late-btb-bits 8 --ras-mode early-bram $(PREDICTOR_ARGS))
 else ifeq ($(CLOCK),31.5)
 JOBS ?= 2
 REQUEST_BYPASS ?= 1
