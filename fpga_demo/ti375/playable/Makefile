@@ -11,7 +11,8 @@ VERILATOR ?= verilator
 RISCV_GCC ?= riscv64-unknown-elf-gcc
 RISCV_OBJCOPY ?= riscv64-unknown-elf-objcopy
 DCACHE_WAYS ?= 2
-SPLIT_DATA_PORTS ?= 0
+DIRECTION_PREDICTOR ?= hashed-perceptron
+SPLIT_DATA_PORTS ?= $(if $(and $(filter 2,$(DCACHE_WAYS)),$(filter hashed-perceptron,$(DIRECTION_PREDICTOR))),1,0)
 ifeq ($(SPLIT_DATA_PORTS),1)
 DATA_PORT_RTL_FLAGS := -DLIZARD_SPLIT_DATA_PORTS
 else ifneq ($(SPLIT_DATA_PORTS),0)
@@ -37,20 +38,22 @@ CACHE_CPP_FLAGS += -DCACHE_SECOND_MISS
 endif
 MAP_THREADS ?= $(if $(filter 2,$(DCACHE_WAYS)),4,6)
 ifeq ($(DCACHE_WAYS),2)
-DIRECTION_PREDICTOR ?= hashed-perceptron
-PERCEPTRON_INDEX_BITS ?= 7
+PERCEPTRON_INDEX_BITS ?= 9
 PERCEPTRON_WEIGHT_BITS ?= 7
-PERCEPTRON_HISTORIES ?= 0,4,12,24
+PERCEPTRON_HISTORIES ?= 0,4,8,12,20,32,48,64
 PERCEPTRON_THRESHOLD ?= 16
+PERCEPTRON_LOOKAHEAD ?= decode
 PREDICTOR_ARGS = --direction-predictor $(DIRECTION_PREDICTOR)
 ifeq ($(DIRECTION_PREDICTOR),hashed-perceptron)
-SEED ?= 23
+SEED ?= 59
 ROUTE_THREADS ?= 4
 BOARD_MHZ ?= 163
+FAST_BTB_BRAM ?= 1
 PREDICTOR_ARGS += --perceptron-index-bits $(PERCEPTRON_INDEX_BITS) \
                   --perceptron-weight-bits $(PERCEPTRON_WEIGHT_BITS) \
                   --perceptron-histories $(PERCEPTRON_HISTORIES) \
-                  --perceptron-threshold $(PERCEPTRON_THRESHOLD)
+                  --perceptron-threshold $(PERCEPTRON_THRESHOLD) \
+                  $(if $(filter 1,$(FAST_BTB_BRAM)),--perceptron-lookahead $(PERCEPTRON_LOOKAHEAD))
 else ifeq ($(DIRECTION_PREDICTOR),gshare)
 SEED ?= 13
 ROUTE_THREADS ?= 4
@@ -60,6 +63,9 @@ CPU_ARGS ?= --predictor gshare-precompute --fast-btb-bits 7 --late-btb-bits 8 \
             --ras-depth 4 --ras-mode early-bram --store-load-forwarding \
             --oldest-ready-memory-slot --dual-retire $(PREDICTOR_ARGS)
 RTL_ARGS = CPU_ARGS="$(CPU_ARGS)"
+endif
+ifeq ($(FAST_BTB_BRAM),1)
+RTL_ARGS = CPU_ARGS="$(CPU_ARGS) --fast-btb-bram"
 endif
 CORE_RTL_FLAGS = $(if $(filter --dual-retire,$(CPU_ARGS)),-DLIZARD_DUAL_RETIRE)
 ROUTE_THREADS ?= 5
