@@ -46,11 +46,19 @@ PERCEPTRON_LOOKAHEAD ?= decode
 PREDICTOR_ARGS = --direction-predictor $(DIRECTION_PREDICTOR)
 ifeq ($(DIRECTION_PREDICTOR),hashed-perceptron)
 LOAD_HINT_ARGS := $(if $(filter 1,$(SPLIT_DATA_PORTS)),--speculative-load-wakeup --equal-load-wakeup-priority)
-SEED ?= $(if $(LOAD_HINT_ARGS),53,59)
 ROUTE_THREADS ?= 4
-BOARD_MHZ ?= 163
 ifneq ($(LOAD_HINT_ARGS),)
+BOARD_MHZ ?= 165
+ifeq ($(BOARD_MHZ),165)
+SEED ?= 13
+ROUTE_PERIOD_NS ?= 5.985
+else
+SEED ?= 53
+endif
 SIGNOFF_MHZ ?= $(if $(filter 163,$(BOARD_MHZ)),165,$(BOARD_MHZ))
+else
+BOARD_MHZ ?= 163
+SEED ?= 59
 endif
 FAST_BTB_BRAM ?= 1
 PREDICTOR_ARGS += --perceptron-index-bits $(PERCEPTRON_INDEX_BITS) \
