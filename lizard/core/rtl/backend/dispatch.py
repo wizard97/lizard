@@ -71,7 +71,8 @@ def DispatchDropController():
 
 
 Dispatch = gen_stage(DispatchStage, DispatchDropController,
-                     drop_input=NATIVE_CORE and LATE_ISSUE_KILL)
+                     drop_input=NATIVE_CORE and LATE_ISSUE_KILL,
+                     expose_raw_valid=SPECULATIVE_LOAD_WAKEUP)
 
 
 class ALUReservingDispatch(Model):
@@ -85,6 +86,16 @@ class ALUReservingDispatch(Model):
         for method in PipelineStageInterface(IssueMsg(), None).methods.values()
     ])
     s.require(ALUReserveResultMethod())
+    s.hint_admitted = Wire(1)
+    if SPECULATIVE_LOAD_WAKEUP:
+      s.load_hint_src = InPort(2)
+      s.load_hint_confirmed = InPort(1)
+
+      @s.combinational
+      def confirm_load_hint():
+        s.hint_admitted.v = s.load_hint_src == 0 or s.load_hint_confirmed
+    else:
+      s.connect(s.hint_admitted, 1)
     s.connect_m(s.dispatch.peek, s.peek)
     s.connect_m(s.dispatch.take, s.take)
     s.connect_m(s.dispatch.kill_notify, s.kill_notify)
@@ -108,7 +119,8 @@ class ALUReservingDispatch(Model):
           s.candidate.hdr_status == PipelineMsgStatus.PIPELINE_MSG_STATUS_VALID and
           s.candidate.op_class == OpClass.OP_CLASS_ALU)
       s.dispatch.in_peek_rdy.v = (
-          s.in_peek_rdy and (not s.needs_reservation or s.reserve_result_rdy))
+          s.in_peek_rdy and s.hint_admitted and
+          (not s.needs_reservation or s.reserve_result_rdy))
       s.reserve_result_call.v = s.dispatch.in_take_call and s.needs_reservation
 
   def line_trace(s):

@@ -79,6 +79,8 @@ ALU_ISSUE_TIME_WAKEUP = False
 DUAL_RETIRE = False
 BUFFERED_LOAD_FORWARDING = False
 EARLY_LOAD_WAKEUP = False
+SPECULATIVE_LOAD_WAKEUP = False
+EQUAL_LOAD_WAKEUP_PRIORITY = False
 # Zero disables store-to-load forwarding. Otherwise, addresses below
 # 2**STORE_FORWARD_RAM_BITS must be normal cacheable RAM.
 STORE_FORWARD_RAM_BITS = 0

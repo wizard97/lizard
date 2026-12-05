@@ -173,7 +173,7 @@ class ValidValueManagerInterface(Interface):
 
 class ValidValueManager(Model):
 
-  def __init__(s, interface):
+  def __init__(s, interface, expose_raw_valid=False):
     UseInterface(s, interface)
     tracking = s.interface.tracking
 
@@ -182,6 +182,9 @@ class ValidValueManager(Model):
                                 s.interface.KillArgType)['check'])
 
     s.val_reg = Register(RegisterInterface(Bits(1)), reset_value=0)
+    if expose_raw_valid:
+      s.raw_valid = OutPort(1)
+      s.connect(s.raw_valid, s.val_reg.read_data)
     s.out_reg = Register(RegisterInterface(s.interface.DataIn))
     if tracking:
       s.dead_reg = Register(RegisterInterface(Bits(1)))
@@ -281,7 +284,8 @@ def gen_valid_value_manager(drop_controller_class, tracking=False):
 
 class PipelineStage(Model):
 
-  def __init__(s, interface, In, Intermediate=None, drop_input=False):
+  def __init__(s, interface, In, Intermediate=None, drop_input=False,
+               expose_raw_valid=False):
     UseInterface(s, interface)
     # Assume intermediate type is same as output unless specified
     Intermediate = Intermediate or s.interface.MsgType
@@ -300,7 +304,11 @@ class PipelineStage(Model):
                                   interface.KillArgType)['check'])
       s.vvm = ValidValueManager(
           ValidValueManagerInterface(interface.MsgType, Intermediate,
-                                     interface.KillArgType))
+                                     interface.KillArgType),
+          expose_raw_valid=expose_raw_valid)
+      if expose_raw_valid:
+        s.raw_valid = OutPort(1)
+        s.connect(s.raw_valid, s.vvm.raw_valid)
 
     s.input_available = Wire(1)
     s.output_clear = Wire(1)
@@ -346,7 +354,8 @@ class PipelineStage(Model):
       s.advance.v = s.output_clear and s.input_available
 
 
-def gen_stage(stage_class, drop_controller_class=None, drop_input=False):
+def gen_stage(stage_class, drop_controller_class=None, drop_input=False,
+              expose_raw_valid=False):
   name = ''.join([
       '{}L{}'.format(len(class_.__name__), class_.__name__) for class_ in [
           stage_class, drop_controller_class
@@ -377,7 +386,11 @@ def gen_stage(stage_class, drop_controller_class=None, drop_input=False):
       UseInterface(s, PipelineStageInterface(s.stage.interface.Out,
                                              KillArgType))
       s.pipeline_stage = PipelineStage(s.interface, s.stage.interface.In,
-                                       drop_input=drop_input)
+                                       drop_input=drop_input,
+                                       expose_raw_valid=expose_raw_valid)
+      if expose_raw_valid:
+        s.raw_valid = OutPort(1)
+        s.connect(s.raw_valid, s.pipeline_stage.raw_valid)
 
       if actual_dc is not None:
         s.drop_controller = actual_dc()

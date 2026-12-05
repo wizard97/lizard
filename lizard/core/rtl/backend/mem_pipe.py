@@ -548,6 +548,70 @@ class TaggedMem(Model):
           not s.receiver_live or s.result_space)
       s.load_result.v = s.recv_load_call and s.receiver_live
 
+    if SPECULATIVE_LOAD_WAKEUP:
+      s.cache_load_hint_admit = InPort(1)
+      if not address_pipe:
+        s.hint_request_valid = InPort(1)
+      s.cache_load_hint_valid = InPort(1)
+      s.cache_load_hint_tag = InPort(2)
+      s.load_hint_valid = OutPort(1)
+      s.load_hint_tag = OutPort(PREG_IDX_NBITS)
+      s.load_hint_confirmed = OutPort(1)
+      s.load_bypass_value = OutPort(XLEN)
+      s.hint_transaction = Wire(2)
+      s.hint_armed = Wire(1)
+      s.forecast_tag = Wire(2)
+      s.forecast_slot = Wire(slot_bits)
+      s.forecast_msg = Wire(DispatchMsg())
+      s.hint_input_valid = Wire(1)
+      s.connect(s.hint_input_valid, s.issue_rdy if address_pipe else s.hint_request_valid)
+      s.admission_hint = Wire(1)
+      s.hint_free_tag = Wire(2)
+      s.hint_have_free = Wire(1)
+      s.connect(s.load_bypass_value, s.result.result)
+
+      @s.combinational
+      def forecast():
+        # Use a tag that is already free. A reply retiring this cycle can
+        # supply a tag to normal issue, but cannot feed the speculative path.
+        s.hint_free_tag.v = 0
+        s.hint_have_free.v = 0
+        for i in range(slots - 1, -1, -1):
+          if not s.pending[i]:
+            s.hint_free_tag.v = i
+            s.hint_have_free.v = 1
+
+        s.admission_hint.v = (
+            s.cache_load_hint_admit and s.hint_have_free and
+            s.hint_input_valid and s.incoming_load)
+        s.forecast_slot.v = s.cache_load_hint_tag[0:slot_bits]
+        s.forecast_msg.v = (s.issue_msg if s.admission_hint else
+                            s.load_msg[s.forecast_slot])
+        s.forecast_tag.v = (s.hint_free_tag if s.admission_hint else
+                            s.cache_load_hint_tag)
+        s.load_hint_tag.v = s.forecast_msg.rd
+        s.load_hint_valid.v = (
+            (s.admission_hint or
+             (s.cache_load_hint_valid and s.pending[s.forecast_slot] and
+              not s.dead[s.forecast_slot])) and
+            s.forecast_msg.rd_val and s.forecast_msg.rd != 0 and
+            s.forecast_msg.hdr_status == PipelineMsgStatus.PIPELINE_MSG_STATUS_VALID)
+
+      @s.tick_rtl
+      def record_confirmation_tag():
+        if s.reset:
+          s.hint_armed.n = 0
+        else:
+          s.hint_armed.n = s.load_hint_valid
+          s.hint_transaction.n = s.forecast_tag
+
+      @s.combinational
+      def qualify_take():
+        # Kill, reply-space and transaction checks stay on the take path.
+        # A free tag could only return here if the hinted load was sent.
+        s.load_hint_confirmed.v = (
+            s.hint_armed and s.load_result and s.recv_tag == s.hint_transaction)
+
     if EARLY_LOAD_WAKEUP:
       # Use the returning request's metadata directly. The wakeup pulse
       # qualifies the same edge that captures the formatted load value.

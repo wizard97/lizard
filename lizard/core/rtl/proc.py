@@ -65,6 +65,11 @@ class Proc(Model):
         'Buffered load forwarding requires the native compact queues.')
     assert not split_data_ports or (NATIVE_CORE and STORE_CREDITS), (
         'Split data ports require the native core and store credits.')
+    if SPECULATIVE_LOAD_WAKEUP:
+      assert split_data_ports and ALU_ISSUE_TIME_WAKEUP and BUFFERED_LOAD_FORWARDING
+      s.cache_load_hint_admit = InPort(1)
+      s.cache_load_hint_valid = InPort(1)
+      s.cache_load_hint_tag = InPort(2)
     UseInterface(s, interface)
     s.require(
         MethodSpec(
@@ -391,6 +396,31 @@ class Proc(Model):
     s.connect_m(s.mem.enter_store_address, s.mflow.enter_store_address)
     s.connect_m(s.mem.valid_store_mask, s.dflow.valid_store_mask)
     s.connect_m(s.mem.recv_load, s.mflow.recv_load)
+
+    if SPECULATIVE_LOAD_WAKEUP:
+      if not ADDRESS_PIPE:
+        s.connect(s.io_dispatch.raw_valid, s.mem.hint_request_valid)
+      s.connect(s.cache_load_hint_admit, s.mem.cache_load_hint_admit)
+      s.connect(s.cache_load_hint_valid, s.mem.cache_load_hint_valid)
+      s.connect(s.cache_load_hint_tag, s.mem.cache_load_hint_tag)
+      s.connect(s.mem.load_hint_valid, s.oo_issue.load_hint_valid)
+      s.connect(s.mem.load_hint_tag, s.oo_issue.load_hint_tag)
+      s.connect(s.mem.load_hint_confirmed, s.oo_dispatch.load_hint_confirmed)
+      s.connect(s.oo_issue.remove_hint_src, s.oo_dispatch.load_hint_src)
+      s.connect(s.mem.load_bypass_value, s.alu.load_bypass_value)
+      s.alu_load_bypass = Wire(2)
+      s.connect(s.alu_load_bypass, s.alu.load_bypass_src)
+
+      @s.tick_rtl
+      def capture_alu_load_bypass():
+        # ReservedALU consumes this dispatch on the very next cycle unless
+        # squashed. The LSU's result register supplies the matching operand.
+        if s.reset:
+          s.alu_load_bypass.n = 0
+        elif s.oo_dispatch.in_take_call:
+          s.alu_load_bypass.n = s.oo_issue.remove_hint_src
+        else:
+          s.alu_load_bypass.n = 0
 
     # Writeback Arbiter
     s.writeback_arbiter_interface = PipelineArbiterInterface(ExecuteMsg())

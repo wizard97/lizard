@@ -4,7 +4,7 @@ from lizard.util.rtl.method import MethodSpec
 from lizard.util.rtl.issue_queue import CompactIssueQueue, CompactingIssueQueue, IssueQueueInterface, AbstractIssueType
 from lizard.util.rtl.pipeline_stage import PipelineStageInterface
 from lizard.bitutil import clog2
-from lizard.core.rtl.messages import RenameMsg, IssueMsg, PipelineMsgStatus, MemFunc
+from lizard.core.rtl.messages import RenameMsg, IssueMsg, OpClass, PipelineMsgStatus, MemFunc
 from lizard.core.rtl.kill_unit import KillDropController, KillDropControllerInterface
 from lizard.core.rtl.controlflow import KillType
 from lizard.config.general import *
@@ -86,6 +86,7 @@ class Issue(Model):
     UseInterface(s, interface)
     s.NumPregs = num_pregs
     s.NumUpdated = num_updated
+    use_load_hint = SPECULATIVE_LOAD_WAKEUP and set_ordered is IssueOutOfOrder
     s.require(
         # Called on rename stage
         MethodSpec(
@@ -148,10 +149,28 @@ class Issue(Model):
       else:
         s.iq = CompactIssueQueue(queue_interface, num_slots, registered_credit,
                                  LATE_ISSUE_KILL,
-                                 bypass_last_notification=late_load_wakeup)
+                                 bypass_last_notification=late_load_wakeup,
+                                 speculative_load_wakeup=use_load_hint,
+                                 equal_load_wakeup_priority=EQUAL_LOAD_WAKEUP_PRIORITY)
     else:
       s.iq = CompactingIssueQueue(queue_interface, make_kill, num_slots,
                                   bypass_ready)
+
+    if use_load_hint:
+      s.load_hint_tag = InPort(preg_nbits)
+      s.load_hint_valid = InPort(1)
+      s.remove_hint_src = OutPort(2)
+      s.normal_ready = OutPort(1)
+      s.connect(s.load_hint_tag, s.iq.load_hint_tag)
+      s.connect(s.load_hint_valid, s.iq.load_hint_valid)
+      s.connect(s.remove_hint_src, s.iq.remove_hint_src)
+      s.connect(s.normal_ready, s.iq.normal_ready)
+
+      @s.combinational
+      def eligible_for_load_hint():
+        s.iq.add_hint_eligible.v = (
+            s.renamed_.hdr_status == PipelineMsgStatus.PIPELINE_MSG_STATUS_VALID and
+            s.renamed_.op_class == OpClass.OP_CLASS_ALU)
 
     # Connect up ordered module
     s.set_ordered = set_ordered()

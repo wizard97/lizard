@@ -463,7 +463,8 @@ class CompactingIssueQueue(Model):
 class CompactIssueQueue(Model):
 
   def __init__(s, interface, num_slots, registered_credit, late_kill=False,
-               prioritize_ordered=False, bypass_last_notification=False):
+               prioritize_ordered=False, bypass_last_notification=False,
+               speculative_load_wakeup=False, equal_load_wakeup_priority=False):
     UseInterface(s, interface)
     last = num_slots - 1
     notifications = s.interface.NumNotify - int(bypass_last_notification)
@@ -522,6 +523,44 @@ class CompactIssueQueue(Model):
     s.wake0 = [Wire(notifications) for _ in range(num_slots)]
     s.wake1 = [Wire(notifications) for _ in range(num_slots)]
     s.connect(s.remove_value, s.tree[0])
+    if speculative_load_wakeup:
+      assert not prioritize_ordered
+      s.load_hint_valid = InPort(1)
+      s.load_hint_tag = InPort(s.interface.SlotType.src0.nbits)
+      s.add_hint_eligible = InPort(1)
+      s.remove_hint_src = OutPort(2)
+      s.normal_ready = OutPort(1)
+      s.hint_eligible = [Wire(1) for _ in range(num_slots)]
+      s.hint_sources = [Wire(2) for _ in range(num_slots)]
+      s.matched_hint = [Wire(2) for _ in range(num_slots + 1)]
+      s.hint_ready = Wire(num_slots)
+      if equal_load_wakeup_priority:
+        s.candidates = Wire(num_slots)
+
+        @s.combinational
+        def combine_ready():
+          s.candidates.v = s.ready | s.hint_ready
+      else:
+        s.normal_grant = Wire(num_slots)
+        s.hint_grant = Wire(num_slots)
+      s.selected_hints = [Wire(2) for _ in range(num_slots)]
+
+      @s.combinational
+      def prefer_normal_ready():
+        s.normal_ready.v = s.ready != 0
+
+      @s.combinational
+      def match_inserted_hint():
+        s.matched_hint[num_slots][0].v = (
+            s.load_hint_valid and s.add_value.src0 == s.load_hint_tag)
+        s.matched_hint[num_slots][1].v = (
+            s.load_hint_valid and s.add_value.src1 == s.load_hint_tag)
+
+      @s.combinational
+      def selected_hint_operands():
+        s.remove_hint_src.v = 0
+        for i in range(num_slots):
+          s.remove_hint_src.v = s.remove_hint_src | s.selected_hints[i]
 
     @s.combinational
     def insert():
@@ -588,6 +627,53 @@ class CompactIssueQueue(Model):
         @s.combinational
         def select_ready(i=i):
           s.ready[i].v = s.resident[i] and s.payload[i][rdy0] and s.payload[i][rdy1]
+
+      if speculative_load_wakeup:
+
+        @s.combinational
+        def match_load_hint(i=i):
+          s.matched_hint[i][0].v = (
+              s.load_hint_valid and s.load_hint_tag == s.payload[i][src0_lo:src0_hi])
+          s.matched_hint[i][1].v = (
+              s.load_hint_valid and s.load_hint_tag == s.payload[i][src1_lo:src1_hi])
+
+        @s.tick_rtl
+        def register_hint(i=i, j=i + 1):
+          # The match follows the instruction when a slot compacts.
+          if s.reset:
+            s.hint_sources[i].n = 0
+          else:
+            s.hint_sources[i].n = s.matched_hint[j] if s.shift_in[i] else s.matched_hint[i]
+
+        @s.combinational
+        def hinted_operands(i=i):
+          s.hint_ready[i].v = (
+              s.live[i] and s.hint_eligible[i] and
+              ((s.hint_sources[i][0] and not s.payload[i][rdy0] and s.payload[i][rdy1]) or
+               (s.hint_sources[i][1] and s.payload[i][rdy0] and not s.payload[i][rdy1])))
+
+        @s.combinational
+        def select_hint_operands(i=i):
+          # A matching source can already be ready, including an unused
+          # source field. Only mark the operand still waiting for its value.
+          requires_hint = s.grant[i] and not s.ready[i]
+          s.selected_hints[i][0].v = (
+              requires_hint and s.hint_sources[i][0] and not s.payload[i][rdy0])
+          s.selected_hints[i][1].v = (
+              requires_hint and s.hint_sources[i][1] and not s.payload[i][rdy1])
+
+        if i == last:
+
+          @s.tick_rtl
+          def insert_hint_eligibility(i=i):
+            if s.shift_in[i]:
+              s.hint_eligible[i].n = s.add_hint_eligible
+        else:
+
+          @s.tick_rtl
+          def move_hint_eligibility(i=i, j=i + 1):
+            if s.shift_in[i]:
+              s.hint_eligible[i].n = s.hint_eligible[j]
 
       if prioritize_ordered:
         # A store address may overtake older loads. Until those loads issue,
@@ -660,6 +746,32 @@ class CompactIssueQueue(Model):
             s.crossed[i].n = s.next_crossed[j]
           else:
             s.crossed[i].n = s.next_crossed[i]
+      elif speculative_load_wakeup and equal_load_wakeup_priority:
+        # A single age encoder arbitrates across both kinds of wakeup.
+        if i == 0:
+          s.connect_wire(s.grant[0], s.candidates[0])
+        else:
+
+          @s.combinational
+          def oldest_candidate(i=i):
+            s.grant[i].v = s.candidates[i] and s.candidates[0:i] == 0
+      elif speculative_load_wakeup:
+        # Keep the normal selector independent of the speculative mask.
+        # The integer queue supplies no ordered entries.
+        if i == 0:
+          s.connect_wire(s.normal_grant[0], s.ready[0])
+          s.connect_wire(s.hint_grant[0], s.hint_ready[0])
+        else:
+
+          @s.combinational
+          def independent_grants(i=i):
+            s.normal_grant[i].v = s.ready[i] and s.ready[0:i] == 0
+            s.hint_grant[i].v = s.hint_ready[i] and s.hint_ready[0:i] == 0
+
+        @s.combinational
+        def grant_with_hint(i=i):
+          s.grant[i].v = s.normal_grant[i] or (
+              not s.normal_ready and s.hint_grant[i])
       elif i == 0:
         s.connect_wire(s.grant[0], s.ready[0])
       else:

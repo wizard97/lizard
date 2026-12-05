@@ -67,7 +67,21 @@ class ReservedALU(Model):
 
     s.connect(s.reserve_arb.grant_reqs, s.free)
     s.connect(s.wb_arb.grant_reqs, s.live)
-    s.connect(s.alu.process_in_, s.in_peek_msg)
+    if SPECULATIVE_LOAD_WAKEUP:
+      s.load_bypass_src = InPort(2)
+      s.load_bypass_value = InPort(XLEN)
+      s.forwarded_input = Wire(DispatchMsg())
+      s.connect(s.alu.process_in_, s.forwarded_input)
+
+      @s.combinational
+      def apply_load_bypass():
+        s.forwarded_input.v = s.in_peek_msg
+        if s.load_bypass_src[0]:
+          s.forwarded_input.rs1.v = s.load_bypass_value
+        if s.load_bypass_src[1]:
+          s.forwarded_input.rs2.v = s.load_bypass_value
+    else:
+      s.connect(s.alu.process_in_, s.in_peek_msg)
     s.connect(s.in_take_call, s.executing)
     s.connect(s.alu.process_call, s.executing)
     s.connect(s.wake_next_tag, s.reserve_result_tag)
