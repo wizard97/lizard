@@ -29,6 +29,10 @@ module lizard_dcache #(
     output wire cache_refill, cache_writeback, cache_fill_wait,
     output reg writeback_fault,
     output wire hit_under_refill, hit_under_writeback
+`ifdef LIZARD_SPECULATIVE_LOAD_WAKEUP
+    , output wire load_hint_admit, load_hint_valid,
+    output wire [1:0] load_hint_tag
+`endif
 `ifdef LIZARD_DCACHE_WB_QUEUE
     , output wire line_write_valid,
     input wire line_write_ready, line_write_done, line_write_failed,
@@ -321,6 +325,37 @@ module lizard_dcache #(
     wire [8:0] load_array_row = fast_load ?
         {incoming_load_index[SET_BITS-1:BANK_BITS], load_request[70 +: BEAT_BITS]} : lp_row;
     wire load_array_read = fast_load || lp_read;
+`ifdef LIZARD_SPECULATIVE_LOAD_WAKEUP
+    // Forecast from current pipeline occupancy. Array arbitration and
+    // hit checks remain on the normal request and reply paths.
+    reg ld_pick_cacheable;
+    reg [1:0] ld_pick_load_tag;
+    wire hint_window = !reset && state != CLEAR && !writeback_fault &&
+                       !victim_read && !buffered_reply_valid && !(|uncached_pending);
+    assign load_hint_admit = hint_window && !ld_pick &&
+                             (|free_slot[3:0]) && !(|pending[7:4]);
+    assign load_hint_valid = hint_window && ld_pick && ld_pick_cacheable;
+    assign load_hint_tag = ld_pick_load_tag;
+
+    // Register the LSU transaction tag alongside the already-selected ID.
+    // MemoryBus carries the two bits in data[0] and opaque[0].
+    reg [1:0] next_pick_load_tag;
+    reg next_pick_cacheable;
+    always_comb begin
+        next_pick_load_tag = 0;
+        next_pick_cacheable = 0;
+        for (integer i=0; i<4; i=i+1) begin
+            if (ld_select[i]) begin
+                next_pick_load_tag = next_pick_load_tag | {request[i][0], request[i][131]};
+                next_pick_cacheable = next_pick_cacheable | ordinary[i];
+            end
+        end
+    end
+    always @(posedge clk) begin
+        ld_pick_load_tag <= next_pick_load_tag;
+        ld_pick_cacheable <= next_pick_cacheable;
+    end
+`endif
     wire store_tag_read = fast_store || sp_read;
 
     wire load_victim, store_victim;

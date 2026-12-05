@@ -45,9 +45,13 @@ PERCEPTRON_THRESHOLD ?= 16
 PERCEPTRON_LOOKAHEAD ?= decode
 PREDICTOR_ARGS = --direction-predictor $(DIRECTION_PREDICTOR)
 ifeq ($(DIRECTION_PREDICTOR),hashed-perceptron)
-SEED ?= 59
+LOAD_HINT_ARGS := $(if $(filter 1,$(SPLIT_DATA_PORTS)),--speculative-load-wakeup --equal-load-wakeup-priority)
+SEED ?= $(if $(LOAD_HINT_ARGS),53,59)
 ROUTE_THREADS ?= 4
 BOARD_MHZ ?= 163
+ifneq ($(LOAD_HINT_ARGS),)
+SIGNOFF_MHZ ?= $(if $(filter 163,$(BOARD_MHZ)),165,$(BOARD_MHZ))
+endif
 FAST_BTB_BRAM ?= 1
 PREDICTOR_ARGS += --perceptron-index-bits $(PERCEPTRON_INDEX_BITS) \
                   --perceptron-weight-bits $(PERCEPTRON_WEIGHT_BITS) \
@@ -61,13 +65,14 @@ endif
 CPU_ARGS ?= --predictor gshare-precompute --fast-btb-bits 7 --late-btb-bits 8 \
             --direction-bits 12 --history-bits 12 --history-capture-bits 5 \
             --ras-depth 4 --ras-mode early-bram --store-load-forwarding \
-            --oldest-ready-memory-slot --dual-retire $(PREDICTOR_ARGS)
+            --oldest-ready-memory-slot --dual-retire $(PREDICTOR_ARGS) $(LOAD_HINT_ARGS)
 RTL_ARGS = CPU_ARGS="$(CPU_ARGS)"
 endif
 ifeq ($(FAST_BTB_BRAM),1)
 RTL_ARGS = CPU_ARGS="$(CPU_ARGS) --fast-btb-bram"
 endif
-CORE_RTL_FLAGS = $(if $(filter --dual-retire,$(CPU_ARGS)),-DLIZARD_DUAL_RETIRE)
+CORE_RTL_FLAGS = $(if $(filter --dual-retire,$(CPU_ARGS)),-DLIZARD_DUAL_RETIRE) \
+                 $(if $(filter --speculative-load-wakeup,$(CPU_ARGS)),-DLIZARD_SPECULATIVE_LOAD_WAKEUP)
 ROUTE_THREADS ?= 5
 BOARD_MHZ ?= 160
 SIGNOFF_MHZ ?= $(BOARD_MHZ)

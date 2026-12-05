@@ -51,17 +51,21 @@ control-flow predictions. The core gives the oldest ready memory
 queue slot priority and can retire two instructions when they free
 at most one physical register.
 
+The split-port perceptron build enables speculative load wakeup from
+registered D-cache state. The cache skips new-load hints when a store
+is pending. A dependent ALU instruction dispatches only when the LSU
+accepts the matching live reply.
+
 A separate integer AXI PLL produces the 162.9978 MHz core and AXI
 clock. The DDR PHY and HDMI pixel clocks run at 800 MHz and 74.25 MHz.
 The UART and guest timer use the selected board frequency.
 
 The build checks the generated PLL frequency and verifies setup and
 hold at `SIGNOFF_MHZ` before exporting the JTAG image. The default
-signoff clock is the selected board clock. The default seed 59
-route also passes a 165 MHz static timing check. The experimental
-`BOARD_MHZ=165` uses an exact 165 MHz PLL and the corresponding UART
-and timer configuration. Its best full route in this sweep was
-164.853 MHz. Use `BOARD_MHZ=160` for the 160 MHz clock configuration.
+163 MHz board build with guarded load hints uses seed 53 and requires
+165 MHz static timing signoff. The experimental `BOARD_MHZ=165`
+selects an exact 165 MHz PLL and the corresponding UART and timer
+configuration. Use `BOARD_MHZ=160` for the 160 MHz clock configuration.
 
 Build outputs include `$out/efinity/outflow/ti375_doom_p1.bit`, its
 timing report, the payload manifest, and `$out/guest/game.bin`. Use a
@@ -163,12 +167,14 @@ use doors and switches, and Esc or Enter for the menu.
 
 ## Timing and performance
 
-The 163 MHz P1 build (hashed perceptron, seed 23) routed at **164.393 MHz**.
-At 163 MHz signoff it had +0.052 ns core setup slack and +0.012 ns core
-hold slack. It used 80,848 XLRs (22.28%), 216 BRAMs (8.04%), and 23 DSPs
-(1.71%). The 28-workload RTL replay with DDR timing modeled at 163 MHz
-reached 0.868 geometric mean IPC, 0.824 Doom IPC, and 0.953 RV64
-Dhrystone IPC. Doom projects to 111.84 FPS at the generated board clock.
+The default P1 build (hashed perceptron, guarded cache hints, seed 53)
+routed at **166.085 MHz**. At 165 MHz signoff it had +0.040 ns core
+setup slack and +0.001 ns core hold slack. It used 78,966 XLRs (21.76%),
+227 BRAMs (8.44%), and 23 DSPs (1.71%).
+
+The 28-workload RTL replay with DDR timing modeled at 163 MHz reached
+0.8928 geometric mean IPC, 0.8361 Doom IPC, and 0.9705 RV64 Dhrystone IPC.
+Doom projects to 113.41 FPS at the generated board clock.
 
 ### Reference 160 MHz builds
 

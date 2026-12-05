@@ -95,6 +95,10 @@ module lizard_cached #(
     wire oracle_accept, oracle_flush;
 `endif
     wire real_load_ready, real_store_ready;
+`ifdef LIZARD_SPECULATIVE_LOAD_WAKEUP
+    wire load_hint_admit, load_hint_valid;
+    wire [1:0] load_hint_tag;
+`endif
     wire fetch_call, fetch_ready, fetch_response_call, fetch_response_ready;
     wire [135:0] fetch_request;
     wire [75:0] fetch_response;
@@ -128,6 +132,10 @@ module lizard_cached #(
 
 `ifdef LIZARD_NATIVE
     proc cpu (
+`ifdef LIZARD_SPECULATIVE_LOAD_WAKEUP
+        .cache_load_hint_admit(load_hint_admit), .cache_load_hint_valid(load_hint_valid),
+        .cache_load_hint_tag(load_hint_tag),
+`endif
 `ifdef LIZARD_DUAL_RETIRE
         .enable_dual_retire(1'b1),
 `endif
@@ -219,6 +227,10 @@ module lizard_cached #(
         .load_call(split_load_call), .load_ready(real_load_ready), .load_request(split_load_request),
         .store_call(split_store_call), .store_ready(real_store_ready), .store_request(split_store_request),
         .response_call(data_response_call), .response_ready(data_response_ready), .response(data_response),
+`ifdef LIZARD_SPECULATIVE_LOAD_WAKEUP
+        .load_hint_admit(load_hint_admit), .load_hint_valid(load_hint_valid),
+        .load_hint_tag(load_hint_tag),
+`endif
 `ifdef LIZARD_SPLIT_DATA_PORTS
         .store_ack_call(store_ack_call), .store_ack_ready(store_ack_ready),
 `endif

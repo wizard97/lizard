@@ -89,6 +89,8 @@ def stage_core(proc, out_dir, icache_ways, icache_line_bits, line_transfers, dca
     dual_retire = re.search(r"(?m)^\s*input\s+logic\b[^,\n]*\benable_dual_retire,", rtl)
     split_data_ports = 'mb_recv_store_rdy' in rtl
     split_flag = "`define LIZARD_SPLIT_DATA_PORTS\n" if split_data_ports else ""
+    if 'cache_load_hint_admit' in rtl:
+        split_flag += "`define LIZARD_SPECULATIVE_LOAD_WAKEUP\n"
     for name in sources:
         if name == "proc.sv":
             # Efinity rejects bit-selects applied to a packed vector slice.

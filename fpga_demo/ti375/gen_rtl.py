@@ -32,6 +32,8 @@ def configure_core(args):
         ALU_ISSUE_TIME_WAKEUP=True,
         BUFFERED_LOAD_FORWARDING=True,
         EARLY_LOAD_WAKEUP=args.early_load_wakeup,
+        SPECULATIVE_LOAD_WAKEUP=args.speculative_load_wakeup,
+        EQUAL_LOAD_WAKEUP_PRIORITY=args.equal_load_wakeup_priority,
         STORE_FORWARD_RAM_BITS=23 if args.store_load_forwarding else 0,
         WRITEBACK_POLICY='oldest',
         DIV_NSTEPS=32,
@@ -111,6 +113,8 @@ def main():
     parser.add_argument('--out', required=True, help='write the generated proc.sv to this path')
     parser.add_argument('--profile', choices=('baseline', 'doom32'), default='baseline')
     parser.add_argument('--early-load-wakeup', action='store_true')
+    parser.add_argument('--speculative-load-wakeup', action='store_true')
+    parser.add_argument('--equal-load-wakeup-priority', action='store_true')
     parser.add_argument('--oldest-ready-memory-slot', action='store_true')
     parser.add_argument('--dual-retire', action='store_true')
     parser.add_argument('--store-load-forwarding', action='store_true')
