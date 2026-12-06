@@ -303,8 +303,14 @@ module lizard_dcache #(
     // word may depend on a queued store or whose tag was updated.
     wire [SET_BITS-1:0] incoming_load_index = load_request[67+LINE_BITS +: SET_BITS];
     wire [BANK_ID_BITS-1:0] incoming_load_bank = bank_of(incoming_load_index);
+    // Launch the array read on admission. Validate store ordering in
+    // parallel and discard the registered probe if a dependency exists.
+    wire incoming_store_alias = store_call &&
+        store_request[67+ADDRESS_BITS-1:70] == load_request[67+ADDRESS_BITS-1:70] &&
+        |(byte_mask(store_request[66:64], store_request[69:67]) &
+          byte_mask(load_request[66:64], load_request[69:67]));
     wire fast_load = !ld_pick && (|admit[3:0]) &&
-        !store_call &&
+        !(store_call && !cacheable(store_request)) &&
         cacheable(load_request) && !(|uncached_pending) &&
         !(victim_read && incoming_load_bank == engine_bank) &&
         !(engine_locked && incoming_load_index == active_index) &&
@@ -313,9 +319,13 @@ module lizard_dcache #(
     wire [7:4] pending_store_overlap;
     for (genvar j=4; j<8; j=j+1) begin : admission_hazard
         assign pending_store_overlap[j] = pending[j] && ordinary[j] &&
-            request[j][67+ADDRESS_BITS-1:70] == load_request[67+ADDRESS_BITS-1:70];
+            request[j][67+ADDRESS_BITS-1:70] == load_request[67+ADDRESS_BITS-1:70] &&
+            |(req_mask[j] & byte_mask(load_request[66:64], load_request[69:67]));
     end
-    wire replay_fast_load = (|pending_store_overlap) ||
+    wire same_data_row_write = store_write && incoming_load_index == st_probe_index &&
+        load_request[70 +: BEAT_BITS] == request[st_probe_id][70 +: BEAT_BITS];
+    wire replay_fast_load = (|pending_store_overlap) || incoming_store_alias ||
+        same_data_row_write ||
         (store_write && !st_dirty && incoming_load_index == st_probe_index);
     wire [2:0] fast_load_id = {1'b0, admit[2] || admit[3], admit[1] || admit[3]};
     wire [2:0] fast_store_id = {1'b1, admit[6] || admit[7], admit[5] || admit[7]};
@@ -646,7 +656,12 @@ module lizard_dcache #(
                             completion[i] <= reply(request[i], 0, load_value(load_word,
                                 request[i][66:64], request[i][69:67]));
                         end else if (i>=4 && store_write) begin
+`ifdef LIZARD_SPLIT_DATA_PORTS
+                            // The core has already consumed this store's acknowledgment.
+                            phase[i] <= acknowledged[i] ? FREE : DONE;
+`else
                             phase[i] <= DONE;
+`endif
                             completion[i] <= reply(request[i], 0, 0);
                         end else if ((i<4 ? miss_l : miss_s) && (!idle || start_engine)) begin
                             phase[i] <= RETRY;
