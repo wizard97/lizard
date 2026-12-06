@@ -3,9 +3,9 @@ from lizard.util.rtl.interface import Interface, UseInterface
 from lizard.util.rtl.method import MethodSpec
 from lizard.util.rtl.types import canonicalize_type
 from lizard.util.rtl.registerfile import RegisterFile
-from lizard.util.rtl.overlap_checker import OverlapChecker, OverlapCheckerInterface
+from lizard.util.rtl.overlap_checker import AlignedOverlapChecker, OverlapCheckerInterface
 from lizard.util.rtl.logic import LogicOperatorInterface, Or
-from lizard.core.rtl.memory_arbiter import MemoryArbiterInterface, MemoryArbiter
+from lizard.core.rtl.memory_arbiter import LoadReplySpec, LoadRequestSpec, MemoryArbiter, MemoryArbiterInterface
 from lizard.bitutil import clog2, clog2nz
 from lizard.bitutil.bit_struct_generator import *
 
@@ -35,15 +35,7 @@ class MemoryFlowManagerInterface(Interface):
             call=False,
             rdy=False,
         ),
-        MethodSpec(
-            'recv_load',
-            args=None,
-            rets={
-                'data': s.Data,
-            },
-            call=True,
-            rdy=True,
-        ),
+        LoadReplySpec(s.Data),
         MethodSpec(
             'store_data_available',
             args={
@@ -73,16 +65,7 @@ class MemoryFlowManagerInterface(Interface):
             call=False,
             rdy=False,
         ),
-        MethodSpec(
-            'send_load',
-            args={
-                'addr': s.Addr,
-                'size': s.Size,
-            },
-            rets=None,
-            call=True,
-            rdy=True,
-        ),
+        LoadRequestSpec(s.Addr, s.Size),
         MethodSpec(
             'register_store',
             args={
@@ -126,25 +109,8 @@ def AddrSizePair(addr_len, size_len):
 
 class MemoryFlowManager(Model):
 
-  def __init__(s, interface, MemMsg):
+  def __init__(s, interface, MemMsg, store_credits):
     UseInterface(s, interface)
-
-    s.require(
-        MethodSpec(
-            'mb_send',
-            args={'msg': MemMsg.req},
-            rets=None,
-            call=True,
-            rdy=True,
-        ),
-        MethodSpec(
-            'mb_recv',
-            args=None,
-            rets={'msg': MemMsg.resp},
-            call=True,
-            rdy=True,
-        ),
-    )
 
     s.store_address_table = RegisterFile(
         AddrSizePair(s.interface.Addr.nbits, s.interface.Size.nbits),
@@ -158,16 +124,15 @@ class MemoryFlowManager(Model):
         Bits(1), s.interface.nslots, 1, 2, False, False,
         [0] * s.interface.nslots)
     s.overlap_checkers = [
-        OverlapChecker(
+        AlignedOverlapChecker(
             OverlapCheckerInterface(s.interface.Addr.nbits,
                                     s.interface.max_size))
         for _ in range(s.interface.nslots)
     ]
     s.memory_arbiter = MemoryArbiter(
         MemoryArbiterInterface(s.interface.Addr, s.interface.Size,
-                               s.interface.Data), MemMsg)
-    s.connect_m(s.memory_arbiter.mb_send, s.mb_send)
-    s.connect_m(s.memory_arbiter.mb_recv, s.mb_recv)
+                               s.interface.Data), MemMsg, store_credits)
+    s.wrap(s.memory_arbiter)
     s.connect_m(s.memory_arbiter.store_acks_outstanding,
                 s.store_acks_outstanding)
 

@@ -1,13 +1,11 @@
 from pymtl import *
-from lizard.util.rtl.interface import UseInterface
+from lizard.util.rtl.interface import IncludeAll, Interface, UseInterface
 from lizard.util.rtl.method import MethodSpec
+from lizard.util.rtl.register import Register, RegisterInterface
 from lizard.core.rtl.messages import MemFunc, DispatchMsg, ExecuteMsg
-from lizard.util.rtl.pipeline_stage import gen_stage, StageInterface, PipelineStageInterface
-from lizard.util.rtl.killable_pipeline_wrapper import InputPipelineAdapterInterface, OutputPipelineAdapterInterface, PipelineWrapper
-from lizard.util import line_block
-from lizard.util.line_block import Divider
+from lizard.util.rtl.pipeline_stage import PipelineStageInterface
+from lizard.core.rtl.memory_arbiter import LoadReplySpec, LoadRequestSpec, MemoryControlSpec
 from lizard.core.rtl.controlflow import KillType
-from lizard.core.rtl.kill_unit import KillDropController, KillDropControllerInterface
 from lizard.config.general import *
 
 
@@ -62,7 +60,54 @@ class MemData(Model):
 
 
 def MemRequestInterface():
-  return StageInterface(DispatchMsg(), DispatchMsg())
+  return Interface([
+      MethodSpec(
+          'process',
+          args={'in_': DispatchMsg(), 'addr': XLEN, 'tag': Bits(2)},
+          rets={'accepted': Bits(1)},
+          call=True,
+          rdy=False,
+      ),
+  ])
+
+
+def mem_request_methods():
+  return (
+      MethodSpec(
+          'store_pending',
+          args={
+              'live_mask': Bits(STORE_QUEUE_SIZE),
+              'addr': XLEN,
+              'size': MEM_SIZE_NBITS,
+          },
+          rets={
+              'pending': Bits(1),
+          },
+          call=False,
+          rdy=False,
+      ),
+      LoadRequestSpec(XLEN, MEM_SIZE_NBITS),
+      MethodSpec(
+          'enter_store_address',
+          args={
+              'id_': STORE_IDX_NBITS,
+              'addr': XLEN,
+              'size': MEM_SIZE_NBITS,
+          },
+          rets=None,
+          call=True,
+          rdy=False,
+      ),
+      MethodSpec(
+          'valid_store_mask',
+          args=None,
+          rets={
+              'mask': STORE_QUEUE_SIZE,
+          },
+          call=False,
+          rdy=False,
+      ),
+  )
 
 
 class MemRequestStage(Model):
@@ -70,65 +115,8 @@ class MemRequestStage(Model):
   def __init__(s, interface):
     UseInterface(s, interface)
 
-    s.require(
-        MethodSpec(
-            'store_pending',
-            args={
-                'live_mask': Bits(STORE_QUEUE_SIZE),
-                'addr': XLEN,
-                'size': MEM_SIZE_NBITS,
-            },
-            rets={
-                'pending': Bits(1),
-            },
-            call=False,
-            rdy=False,
-        ),
-        MethodSpec(
-            'send_load',
-            args={
-                'addr': XLEN,
-                'size': MEM_SIZE_NBITS,
-            },
-            rets=None,
-            call=True,
-            rdy=True,
-        ),
-        MethodSpec(
-            'enter_store_address',
-            args={
-                'id_': STORE_IDX_NBITS,
-                'addr': XLEN,
-                'size': MEM_SIZE_NBITS,
-            },
-            rets=None,
-            call=True,
-            rdy=False,
-        ),
-        MethodSpec(
-            'valid_store_mask',
-            args=None,
-            rets={
-                'mask': STORE_QUEUE_SIZE,
-            },
-            call=False,
-            rdy=False,
-        ),
-    )
+    s.require(*mem_request_methods())
 
-    # Address generation
-    s.imm = Wire(DECODED_IMM_LEN)
-    s.connect(s.imm, s.process_in_.imm)
-    s.sext_imm = Wire(XLEN)
-    s.DEBUG_PC = Wire(XLEN)
-    s.connect(s.DEBUG_PC, s.process_in_.hdr_pc)
-
-    @s.combinational
-    def handle_sext_imm():
-      s.sext_imm.v = sext(s.imm, XLEN)
-
-    s.addr = Wire(XLEN)
-    # The memory message is 8 bytes, so this is 3 bits (numbers 1-8)
     s.len = Wire(MEM_SIZE_NBITS)
     # PYMTL_BROKEN
     s.constant_1 = Wire(MEM_SIZE_NBITS)
@@ -137,8 +125,7 @@ class MemRequestStage(Model):
     s.connect(s.width, s.process_in_.mem_msg_width)
 
     @s.combinational
-    def compute_addr():
-      s.addr.v = s.process_in_.rs1 + s.sext_imm
+    def compute_size():
       # The width encoding is:
       # 00: Byte (1)
       # 01: Half word (2)
@@ -148,7 +135,7 @@ class MemRequestStage(Model):
       s.len.v = s.constant_1 << s.width
 
     s.can_send = Wire(1)
-    s.connect(s.store_pending_addr, s.addr)
+    s.connect(s.store_pending_addr, s.process_addr)
     s.connect(s.store_pending_size, s.len)
     s.connect(s.store_pending_live_mask, s.valid_store_mask_mask)
 
@@ -176,60 +163,38 @@ class MemRequestStage(Model):
 
     s.connect(s.send_load_call, s.sending_load)
     s.connect(s.enter_store_address_call, s.sending_store)
-    s.connect(s.send_load_addr, s.addr)
+    s.connect(s.send_load_addr, s.process_addr)
     s.connect(s.send_load_size, s.len)
     s.connect(s.enter_store_address_id_, s.process_in_.hdr_store_id)
-    s.connect(s.enter_store_address_addr, s.addr)
+    s.connect(s.enter_store_address_addr, s.process_addr)
     s.connect(s.enter_store_address_size, s.len)
 
-    s.connect(s.process_out, s.process_in_)
+    s.connect(s.send_load_tag, s.process_tag)
 
   def line_trace(s):
     return s.process_in_.hdr_seq.hex()[2:]
 
 
 def MemResponseInterface():
-  return StageInterface(DispatchMsg(), ExecuteMsg())
+  return Interface([
+      MethodSpec(
+          'format',
+          args={'in_': DispatchMsg(), 'data': XLEN},
+          rets={'out': ExecuteMsg()},
+          call=False,
+          rdy=False,
+      ),
+  ])
 
 
 class MemResponseStage(Model):
 
   def __init__(s, interface):
     UseInterface(s, interface)
-    s.require(
-        MethodSpec(
-            'recv_load',
-            args=None,
-            rets={
-                'data': XLEN,
-            },
-            call=True,
-            rdy=True,
-        ))
-
-    s.response_needed = Wire(1)
-    s.can_accept = Wire(1)
-
-    @s.combinational
-    def compute_accept():
-      s.response_needed.v = s.process_in_.mem_msg_func == MemFunc.MEM_FUNC_LOAD
-      if s.response_needed:
-        s.can_accept.v = s.recv_load_rdy
-      else:
-        s.can_accept.v = 1
-
-    s.connect(s.process_accepted, s.can_accept)
-    s.receiving_load = Wire(1)
-
-    @s.combinational
-    def compute_receiving_load():
-      s.receiving_load.v = s.process_call and s.response_needed
-
-    s.connect(s.recv_load_call, s.receiving_load)
 
     s.result = Wire(XLEN)
     s.data = Wire(XLEN)
-    s.connect(s.data, s.recv_load_data)
+    s.connect(s.data, s.format_data)
     s.data_b = Wire(8)
     s.data_h = Wire(16)
     s.data_w = Wire(32)
@@ -244,191 +209,235 @@ class MemResponseStage(Model):
 
     @s.combinational
     def compute_result():
-      if s.process_in_.mem_msg_func == MemFunc.MEM_FUNC_STORE:
+      if s.format_in_.mem_msg_func == MemFunc.MEM_FUNC_STORE:
         s.result.v = 0
-      elif s.process_in_.mem_msg_unsigned:
-        if s.process_in_.mem_msg_width == 0:
+      elif s.format_in_.mem_msg_unsigned:
+        if s.format_in_.mem_msg_width == 0:
           s.result.v = zext(s.data_b, XLEN)
-        elif s.process_in_.mem_msg_width == 1:
+        elif s.format_in_.mem_msg_width == 1:
           s.result.v = zext(s.data_h, XLEN)
         else:
           s.result.v = zext(s.data_w, XLEN)
       else:
-        if s.process_in_.mem_msg_width == 0:
+        if s.format_in_.mem_msg_width == 0:
           s.result.v = sext(s.data_b, XLEN)
-        elif s.process_in_.mem_msg_width == 1:
+        elif s.format_in_.mem_msg_width == 1:
           s.result.v = sext(s.data_h, XLEN)
-        elif s.process_in_.mem_msg_width == 2:
+        elif s.format_in_.mem_msg_width == 2:
           s.result.v = sext(s.data_w, XLEN)
         else:
           s.result.v = sext(s.data_d, XLEN)
 
     @s.combinational
     def set_process_out():
-      s.process_out.v = 0
-      s.process_out.hdr.v = s.process_in_.hdr
-      s.process_out.result.v = s.result
-      s.process_out.rd.v = s.process_in_.rd
-      s.process_out.rd_val.v = s.process_in_.rd_val
-      s.process_out.areg_d.v = s.process_in_.areg_d
+      s.format_out.v = 0
+      s.format_out.hdr.v = s.format_in_.hdr
+      s.format_out.result.v = s.result
+      s.format_out.rd.v = s.format_in_.rd
+      s.format_out.rd_val.v = s.format_in_.rd_val
+      s.format_out.areg_d.v = s.format_in_.areg_d
 
   def line_trace(s):
-    return s.process_in_.hdr_seq.hex()[2:]
+    return s.format_in_.hdr_seq.hex()[2:]
 
 
-MemRequest = gen_stage(MemRequestStage)
-MemResponse = gen_stage(MemResponseStage)
+def LoadStatusSpec():
+  return MethodSpec(
+      'load_status',
+      args=None,
+      rets={'outstanding': Bits(3)},
+      call=False,
+      rdy=False,
+  )
 
 
-def MemJointInterface():
-  return PipelineStageInterface(ExecuteMsg(), None)
+def LsuMemPipeInterface():
+  return Interface(
+      [LoadStatusSpec()],
+      bases=[IncludeAll(PipelineStageInterface(ExecuteMsg(), KillType(MAX_SPEC_DEPTH)))],
+  )
 
 
-class MemJoint(Model):
+class LsuMemPipe(Model):
 
-  def __init__(s, interface):
+  def __init__(s, interface, slots):
+    assert 1 <= slots <= 4
     UseInterface(s, interface)
-    s.mem_request = MemRequest(MemRequestInterface())
-    s.mem_response = MemResponse(MemResponseInterface())
     s.require(
-        MethodSpec(
-            'recv_load',
-            args=None,
-            rets={
-                'data': XLEN,
-            },
-            call=True,
-            rdy=True,
-        ),
-        MethodSpec(
-            'store_pending',
-            args={
-                'live_mask': Bits(STORE_QUEUE_SIZE),
-                'addr': XLEN,
-                'size': MEM_SIZE_NBITS,
-            },
-            rets={
-                'pending': Bits(1),
-            },
-            call=False,
-            rdy=False,
-        ),
-        MethodSpec(
-            'send_load',
-            args={
-                'addr': XLEN,
-                'size': MEM_SIZE_NBITS,
-            },
-            rets=None,
-            call=True,
-            rdy=True,
-        ),
-        MethodSpec(
-            'enter_store_address',
-            args={
-                'id_': STORE_IDX_NBITS,
-                'addr': XLEN,
-                'size': MEM_SIZE_NBITS,
-            },
-            rets=None,
-            call=True,
-            rdy=False,
-        ),
-        MethodSpec(
-            'valid_store_mask',
-            args=None,
-            rets={
-                'mask': STORE_QUEUE_SIZE,
-            },
-            call=False,
-            rdy=False,
-        ),
+        MethodSpec('in_peek', args=None, rets={'msg': DispatchMsg()},
+                   call=False, rdy=True),
+        MethodSpec('in_take', args=None, rets=None, call=True, rdy=False),
+        LoadReplySpec(XLEN),
+        MemoryControlSpec(),
     )
-    s.connect_m(s.mem_request.store_pending, s.store_pending)
-    s.connect_m(s.mem_request.send_load, s.send_load)
-    s.connect_m(s.mem_request.enter_store_address, s.enter_store_address)
-    s.connect_m(s.mem_request.valid_store_mask, s.valid_store_mask)
-    s.connect_m(s.mem_response.recv_load, s.recv_load)
+    slot_bits = clog2(max(2, slots))
+    s.request = MemRequestStage(MemRequestInterface())
+    s.response = MemResponseStage(MemResponseInterface())
+    s.issue_msg = Wire(DispatchMsg())
+    s.issue_rdy = Wire(1)
+    s.issue_take = Wire(1)
+    s.issue_addr = Wire(XLEN)
+    s.connect(s.request.process_in_, s.issue_msg)
+    s.connect(s.request.process_addr, s.issue_addr)
+    s.connect(s.response.format_data, s.recv_load_data)
+    s.wrap(s.request)
 
-    # Require the methods of an incoming pipeline stage
-    # Name the methods in_peek, in_take
-    s.require(*[
-        m.variant(name='in_{}'.format(m.name))
-        for m in PipelineStageInterface(DispatchMsg(), None).methods.values()
-    ])
+    s.slot_tags = [Wire(slot_bits) for _ in range(slots)]
+    for i in range(slots):
+      s.connect(s.slot_tags[i], i)
+    s.pending = [Wire(1) for _ in range(slots)]
+    s.dead = [Wire(1) for _ in range(slots)]
+    s.load_msg = [Wire(DispatchMsg()) for _ in range(slots)]
+    s.load_mask = [Wire(MAX_SPEC_DEPTH) for _ in range(slots)]
+    # Keep the slot reads in arrays for selecting a returned tag.
+    s.pending_reg = [
+        Register(RegisterInterface(Bits(1), enable=True), reset_value=0)
+        for _ in range(slots)]
+    s.dead_reg = [
+        Register(RegisterInterface(Bits(1), enable=True), reset_value=0)
+        for _ in range(slots)]
+    s.load_msg_reg = [
+        Register(RegisterInterface(DispatchMsg(), enable=True))
+        for _ in range(slots)]
+    s.load_mask_reg = [
+        Register(RegisterInterface(Bits(MAX_SPEC_DEPTH), enable=True))
+        for _ in range(slots)]
+    for i in range(slots):
+      s.connect(s.pending[i], s.pending_reg[i].read_data)
+      s.connect(s.dead[i], s.dead_reg[i].read_data)
+      s.connect(s.load_msg[i], s.load_msg_reg[i].read_data)
+      s.connect(s.load_mask[i], s.load_mask_reg[i].read_data)
 
-    s.connect_m(s.mem_request.in_peek, s.in_peek)
-    s.connect_m(s.mem_request.in_take, s.in_take)
-    s.connect_m(s.mem_response.in_peek, s.mem_request.peek)
-    s.connect_m(s.mem_response.in_take, s.mem_request.take)
-    s.connect_m(s.peek, s.mem_response.peek)
-    s.connect_m(s.take, s.mem_response.take)
+    s.result = Register(RegisterInterface(ExecuteMsg(), enable=True))
+    s.result_mask = Register(
+        RegisterInterface(Bits(MAX_SPEC_DEPTH)), reset_value=0)
+    s.result_valid = Register(
+        RegisterInterface(Bits(1), enable=True), reset_value=0)
+    s.connect(s.result.write_data, s.response.format_out)
+    s.result_space = Wire(1)
+    s.incoming_load = Wire(1)
+    s.incoming_killed = Wire(1)
+    s.receiver_live = Wire(1)
+    s.load_result = Wire(1)
+    s.tag_found = Wire(1)
+    s.selected_tag = Wire(slot_bits)
+    s.return_tag = Wire(slot_bits)
+    s.format_mask = Wire(MAX_SPEC_DEPTH)
+    s.recv_mask = Wire(MAX_SPEC_DEPTH)
+    s.recv_msg = Wire(DispatchMsg())
+    s.kill_mask = Wire(MAX_SPEC_DEPTH)
+    s.clear_mask = Wire(MAX_SPEC_DEPTH)
+    s.kill_all = Wire(1)
+    if slots == 1:
+      s.connect(s.return_tag, 0)
+    else:
+      s.connect(s.return_tag, s.recv_load_tag[0:slot_bits])
+    s.connect(s.kill_mask, s.kill_notify_msg.kill_mask)
+    s.connect(s.clear_mask, s.kill_notify_msg.clear_mask)
+    s.connect(s.kill_all, s.kill_notify_msg.force)
+
+    @s.combinational
+    def result_and_return():
+      s.peek_msg.v = s.result.read_data
+      s.peek_msg.hdr_branch_mask.v = s.result_mask.read_data & ~s.clear_mask
+      s.peek_rdy.v = (s.result_valid.read_data and not s.kill_all and
+                     (s.result_mask.read_data & s.kill_mask) == 0)
+      s.result_space.v = not s.peek_rdy or s.take_call
+      s.recv_msg.v = s.load_msg[s.return_tag]
+      s.recv_mask.v = s.load_mask[s.return_tag]
+      s.receiver_live.v = (s.pending[s.return_tag] and
+                           not s.dead[s.return_tag] and not s.kill_all and
+                           (s.recv_mask & s.kill_mask) == 0)
+      s.recv_load_call.v = s.recv_load_rdy and (
+          not s.receiver_live or s.result_space)
+      s.load_result.v = s.recv_load_call and s.receiver_live
+
+    @s.combinational
+    def find_slot():
+      s.tag_found.v = s.memory_control_turnover and s.recv_load_call
+      s.selected_tag.v = s.return_tag
+      for i in range(slots - 1, -1, -1):
+        if not s.pending[i]:
+          s.tag_found.v = 1
+          s.selected_tag.v = s.slot_tags[i]
+
+    @s.combinational
+    def set_request_tag():
+      s.request.process_tag.v = zext(s.selected_tag, 2)
+
+    s.load_count = [Wire(3) for _ in range(slots + 1)]
+    s.connect(s.load_count[0], 0)
+    s.connect(s.load_status_outstanding, s.load_count[slots])
+    for i in range(slots):
+
+      @s.combinational
+      def count_pending(i=i, next_i=i + 1):
+        s.load_count[next_i].v = (s.load_count[i] + Bits(3, 1)
+                                  if s.pending[i] else s.load_count[i])
+
+    @s.combinational
+    def issue():
+      s.incoming_load.v = s.issue_msg.mem_msg_func == MemFunc.MEM_FUNC_LOAD
+      s.incoming_killed.v = s.kill_all or (
+          (s.issue_msg.hdr_branch_mask & s.kill_mask) != 0)
+      s.request.process_call.v = (
+          s.issue_rdy and not s.incoming_killed and
+          ((s.incoming_load and s.tag_found) or
+           (not s.incoming_load and s.result_space and not s.load_result)))
+      s.issue_take.v = (s.issue_rdy and
+                          (s.incoming_killed or (s.request.process_call and
+                                                s.request.process_accepted)))
+      if s.load_result:
+        s.response.format_in_.v = s.recv_msg
+        s.format_mask.v = s.recv_mask
+      else:
+        s.response.format_in_.v = s.issue_msg
+        s.format_mask.v = s.issue_msg.hdr_branch_mask
+
+    for i in range(slots):
+      s.connect(s.load_msg_reg[i].write_data, s.issue_msg)
+
+      @s.combinational
+      def update_load_slot(i=i):
+        allocate = s.send_load_call and s.selected_tag == s.slot_tags[i]
+        drain = (s.pending[i] and s.recv_load_call and
+                 s.return_tag == s.slot_tags[i])
+        # A new request takes priority when it reuses a returning tag.
+        s.pending_reg[i].write_call.v = allocate or drain
+        s.pending_reg[i].write_data.v = allocate
+        s.dead_reg[i].write_call.v = allocate or s.pending[i]
+        s.dead_reg[i].write_data.v = not allocate and (
+            s.dead[i] or s.kill_all or (s.load_mask[i] & s.kill_mask) != 0)
+        s.load_msg_reg[i].write_call.v = not s.reset and allocate
+        s.load_mask_reg[i].write_call.v = not s.reset and (allocate or s.pending[i])
+        if allocate:
+          s.load_mask_reg[i].write_data.v = s.issue_msg.hdr_branch_mask & ~s.clear_mask
+        else:
+          s.load_mask_reg[i].write_data.v = s.load_mask[i] & ~s.clear_mask
+
+    @s.combinational
+    def update_result():
+      capture = s.load_result or s.enter_store_address_call
+      s.result.write_call.v = not s.reset and capture
+      s.result_valid.write_call.v = capture or s.result_space
+      s.result_valid.write_data.v = capture
+      if capture:
+        s.result_mask.write_data.v = s.format_mask & ~s.clear_mask
+      else:
+        s.result_mask.write_data.v = s.result_mask.read_data & ~s.clear_mask
+
+    s.displacement = Wire(DECODED_IMM_LEN)
+    s.next_addr = Wire(XLEN)
+    s.connect(s.displacement, s.in_peek_msg.imm)
+
+    @s.combinational
+    def effective_address():
+      s.next_addr.v = s.in_peek_msg.rs1 + sext(s.displacement, XLEN)
+
+    s.connect(s.issue_msg, s.in_peek_msg)
+    s.connect(s.issue_rdy, s.in_peek_rdy)
+    s.connect(s.in_take_call, s.issue_take)
+    s.connect_wire(s.issue_addr, s.next_addr)
 
   def line_trace(s):
-    return line_block.join([
-        s.mem_request.line_trace(),
-        Divider(' | '),
-        s.mem_response.line_trace()
-    ])
-
-
-def BranchMaskInputPipelineAdapterInterface(In):
-  return InputPipelineAdapterInterface(In, In, Bits(In.hdr_branch_mask.nbits))
-
-
-class BranchMaskInputPipelineAdapter(Model):
-
-  def __init__(s, interface):
-    UseInterface(s, interface)
-
-    s.connect(s.split_internal_in, s.split_in_)
-    s.connect(s.split_kill_data, s.split_in_.hdr_branch_mask)
-
-
-def BranchMaskOutputPipelineAdapterInterface(Out):
-  return OutputPipelineAdapterInterface(Out, Bits(Out.hdr_branch_mask.nbits),
-                                        Out)
-
-
-class BranchMaskOutputPipelineAdapter(Model):
-
-  def __init__(s, interface):
-    UseInterface(s, interface)
-
-    s.out_temp = Wire(s.interface.Out)
-    # PYMTL_BROKEN
-    # Use temporary wire to prevent pymtl bug
-    @s.combinational
-    def compute_out():
-      s.out_temp.v = s.fuse_internal_out
-      s.out_temp.hdr_branch_mask.v = s.fuse_kill_data
-
-    s.connect(s.fuse_out, s.out_temp)
-
-
-def MemInputPipelineAdapter():
-  return BranchMaskInputPipelineAdapter(
-      BranchMaskInputPipelineAdapterInterface(DispatchMsg()))
-
-
-def MemOutputPipelineAdapter():
-  return BranchMaskOutputPipelineAdapter(
-      BranchMaskOutputPipelineAdapterInterface(ExecuteMsg()))
-
-
-def MemDropController():
-  return KillDropController(KillDropControllerInterface(MAX_SPEC_DEPTH))
-
-
-def MemInterface():
-  return PipelineStageInterface(ExecuteMsg(), KillType(MAX_SPEC_DEPTH))
-
-
-def Mem(interface):
-
-  def internal_pipeline():
-    return MemJoint(MemJointInterface())
-
-  return PipelineWrapper(interface, 2, MemInputPipelineAdapter,
-                         internal_pipeline, MemOutputPipelineAdapter,
-                         MemDropController)
+    return s.in_peek_msg.hdr_seq.hex()[2:]

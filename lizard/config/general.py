@@ -44,3 +44,7 @@ DIV_NSTEPS = 32
 
 BTB_SIZE = 8
 ENABLE_BTB = int(BTB_SIZE != 0)
+
+# Memory pipe defaults for the stock core.
+LOAD_SLOTS = 1
+STORE_CREDITS = 2

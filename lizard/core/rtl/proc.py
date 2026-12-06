@@ -4,6 +4,7 @@ from lizard.util.rtl.method import MethodSpec
 from lizard.core.rtl.controlflow import ControlFlowManager, ControlFlowManagerInterface
 from lizard.core.rtl.dataflow import DataFlowManager, DataFlowManagerInterface
 from lizard.core.rtl.memoryflow import MemoryFlowManager, MemoryFlowManagerInterface
+from lizard.core.rtl.memory_arbiter import MemoryControlSpec
 from lizard.core.rtl.csr_manager import CSRManager, CSRManagerInterface
 from lizard.util.rtl.cam import RandomReplacementCAM, CAMInterface
 from lizard.core.rtl.frontend.fetch import Fetch, FetchInterface
@@ -16,11 +17,11 @@ from lizard.core.rtl.backend.pipe_selector import PipeSelector
 from lizard.core.rtl.backend.alu import ALU
 from lizard.core.rtl.backend.branch import Branch, BranchInterface
 from lizard.core.rtl.backend.csr import CSR, CSRInterface
-from lizard.core.rtl.backend.mem_pipe import MemInterface, Mem, MemDataInterface, MemData
+from lizard.core.rtl.backend.mem_pipe import LoadStatusSpec, LsuMemPipeInterface, LsuMemPipe, MemDataInterface, MemData
 from lizard.core.rtl.backend.m_pipe import MPipe
 from lizard.core.rtl.pipeline_arbiter import PipelineArbiter, PipelineArbiterInterface
 from lizard.core.rtl.backend.writeback import Writeback, WritebackInterface
-from lizard.core.rtl.backend.commit import Commit, CommitInterface
+from lizard.core.rtl.backend.commit import Commit, CommitInterface, CommitStatusSpec, DataFenceSpec
 from lizard.core.rtl.messages import ExecuteMsg
 from lizard.core.rtl.kill_unit import KillNotifier, RedirectNotifier
 from lizard.util import line_block
@@ -31,7 +32,7 @@ from lizard.config.general import *
 class ProcInterface(Interface):
 
   def __init__(s):
-    super(ProcInterface, s).__init__([])
+    super(ProcInterface, s).__init__([LoadStatusSpec(), CommitStatusSpec()])
 
 
 class Proc(Model):
@@ -53,9 +54,14 @@ class Proc(Model):
   8. Commit: Reorder the instruction in a ROB and retire then when they reach the head
   """
 
-  def __init__(s, interface, MemMsg):
+  def __init__(s, interface, MemMsg, load_slots=LOAD_SLOTS,
+               store_credits=STORE_CREDITS):
     UseInterface(s, interface)
     s.require(
+        DataFenceSpec(),
+        MemoryControlSpec(),
+        MethodSpec('invalidate_instructions', args=None, rets=None,
+                   call=True, rdy=False),
         MethodSpec(
             'mb_recv_0',
             args=None,
@@ -128,7 +134,8 @@ class Proc(Model):
     # Memory flow
     s.mflow_interface = MemoryFlowManagerInterface(XLEN, MEM_MAX_SIZE,
                                                    STORE_QUEUE_SIZE)
-    s.mflow = MemoryFlowManager(s.mflow_interface, MemMsg)
+    s.mflow = MemoryFlowManager(s.mflow_interface, MemMsg, store_credits)
+    s.connect_m(s.mflow.memory_control, s.memory_control)
     s.connect_m(s.mb_recv_1, s.mflow.mb_recv)
     s.connect_m(s.mb_send_1, s.mflow.mb_send)
 
@@ -278,8 +285,10 @@ class Proc(Model):
     s.connect_m(s.mem_data.enter_store_data, s.mflow.enter_store_data)
 
     ### Loads and AGU
-    s.mem_interface = MemInterface()
-    s.mem = Mem(s.mem_interface)
+    s.mem_interface = LsuMemPipeInterface()
+    s.mem = LsuMemPipe(s.mem_interface, load_slots)
+    s.connect_m(s.mem.memory_control, s.memory_control)
+    s.connect_m(s.load_status, s.mem.load_status)
     s.connect_m(s.mem.in_peek, s.io_dispatch.peek)
     s.connect_m(s.mem.in_take, s.io_dispatch.take)
     s.connect_m(s.mem.kill_notify, s.kill_notifier.kill_notify)
@@ -329,6 +338,9 @@ class Proc(Model):
     s.connect_m(s.commit.read_csr, s.csr.read)
     s.connect_m(s.commit.write_csr, s.csr.write)
     s.connect_m(s.commit.btb_clear, s.btb.clear)
+    s.connect_m(s.commit.data_fence, s.data_fence)
+    s.connect_m(s.invalidate_instructions, s.commit.btb_clear)
+    s.connect_m(s.commit_status, s.commit.commit_status)
 
   def line_trace(s):
     return line_block.join([
