@@ -6,6 +6,7 @@ from lizard.util.rtl.register import Register, RegisterInterface
 from lizard.util.rtl.onehot import OneHotEncoder
 from lizard.util.rtl.async_ram import AsynchronousRAM, AsynchronousRAMInterface
 from lizard.util.rtl.sequence_allocator import SequenceAllocator, SequenceAllocatorInterface
+from lizard.util.rtl.snapshotting_freelist import BranchStateSpec
 from lizard.bitutil.bit_struct_generator import *
 
 
@@ -50,6 +51,7 @@ class ControlFlowManagerInterface(Interface):
                 call=False,
                 rdy=False,
             ),
+            BranchStateSpec(speculative_mask_nbits),
             MethodSpec(
                 'redirect',
                 args={
@@ -211,6 +213,13 @@ class ControlFlowManager(Model):
     # Every instruction is registered under a branch mask
     s.bmask = Register(
         RegisterInterface(Bits(specmask_nbits), enable=True), reset_value=0)
+    # Store checkpoint recovery needs the pre-resolution ownership mask.
+    s.connect(s.branch_state_active, s.bmask.read_data)
+
+    @s.combinational
+    def mark_ended_branches():
+      s.branch_state_ended.v = s.kill_mask_ | s.clear_mask_
+
     s.bmask_alloc = OneHotEncoder(specmask_nbits, enable=True)
     s.redirect_mask = OneHotEncoder(specmask_nbits)
     # Are we currently in a serialized instruction

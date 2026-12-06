@@ -118,6 +118,7 @@ class Proc(Model):
                                                     SPEC_MASK_NBITS,
                                                     STORE_IDX_NBITS)
     s.cflow = ControlFlowManager(s.cflow_interface, RESET_VECTOR)
+    s.connect_m(s.dflow.branch_state, s.cflow.branch_state)
     s.connect_m(s.cflow.dflow_get_store_id, s.dflow.get_store_id[0])
     s.connect_m(s.cflow.dflow_snapshot, s.dflow.snapshot)
     s.connect_m(s.cflow.dflow_restore, s.dflow.restore)
