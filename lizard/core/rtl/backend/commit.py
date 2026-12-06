@@ -1,5 +1,5 @@
 from pymtl import *
-from lizard.util.rtl.interface import UseInterface
+from lizard.util.rtl.interface import IncludeAll, Interface, UseInterface
 from lizard.util.rtl.method import MethodSpec
 from lizard.core.rtl.messages import WritebackMsg, PipelineMsgStatus
 from lizard.util.rtl.reorder_buffer import ReorderBuffer, ReorderBufferInterface
@@ -10,8 +10,33 @@ from lizard.core.rtl.controlflow import KillType
 from lizard.core.rtl.kill_unit import KillDropController, KillDropControllerInterface
 
 
-def CommitInterface():
-  return PipelineStageInterface(None, KillType(MAX_SPEC_DEPTH))
+def DataFenceSpec():
+  return MethodSpec(
+      'data_fence',
+      args={'request': Bits(1)},
+      rets={'done': Bits(1)},
+      call=False,
+      rdy=False,
+  )
+
+
+def CommitStatusSpec():
+  return MethodSpec(
+      'commit_status',
+      args=None,
+      rets={'retired': Bits(1)},
+      call=False,
+      rdy=False,
+  )
+
+
+class CommitInterface(Interface):
+
+  def __init__(s):
+    base = PipelineStageInterface(None, KillType(MAX_SPEC_DEPTH))
+    s.KillArgType = base.KillArgType
+    super(CommitInterface, s).__init__([CommitStatusSpec()],
+                                        bases=[IncludeAll(base)])
 
 
 class Commit(Model):
@@ -22,6 +47,7 @@ class Commit(Model):
     s.SpecIdxNbits = WritebackMsg().hdr_spec.nbits
     s.SpecMaskNbits = WritebackMsg().hdr_branch_mask.nbits
     s.require(
+        DataFenceSpec(),
         MethodSpec(
             'in_peek',
             args=None,
@@ -142,6 +168,14 @@ class Commit(Model):
         ),
     )
 
+    @s.combinational
+    def fence():
+      s.data_fence_request.v = (
+          s.cflow_get_head_rdy and s.rob.check_done_is_rdy and
+          s.rob.peek_value.hdr_status == PipelineMsgStatus.PIPELINE_MSG_STATUS_VALID
+          and s.rob.peek_value.hdr_fence)
+      s.commit_status_retired.v = s.rob_remove and not s.is_exception
+
     s.advance = Wire(1)
     s.rob_remove = Wire(1)
     s.seq_num = Wire(s.SeqIdxNbits)
@@ -186,7 +220,7 @@ class Commit(Model):
 
       if s.rob.peek_value.hdr_status == PipelineMsgStatus.PIPELINE_MSG_STATUS_VALID:
         if s.rob.peek_value.hdr_fence:
-          s.wait_for_fence.v = not s.store_acks_outstanding_ret
+          s.wait_for_fence.v = s.data_fence_done and not s.store_acks_outstanding_ret
         if s.rob.peek_value.hdr_is_store:
           # Make sure the store data is available before we commit it
           s.wait_for_store.v = s.send_store_rdy and s.store_data_available_ret

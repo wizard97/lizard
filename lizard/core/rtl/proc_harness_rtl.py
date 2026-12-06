@@ -39,6 +39,10 @@ class ProcTestHarness(Model):
         vcd_file,
         use_cached_verilated=use_cached_verilated)
 
+    # The uncached bus completes maintenance immediately. Commit still
+    # waits for store acknowledgments before retiring the fence.
+    s.connect(s.dut.data_fence_done, 1)
+    s.connect(s.dut.memory_control_turnover, 1)
     s.connect_m(s.mb.recv_0, s.dut.mb_recv_0)
     s.connect_m(s.mb.send_0, s.dut.mb_send_0)
     s.connect_m(s.mb.recv_1, s.dut.mb_recv_1)
