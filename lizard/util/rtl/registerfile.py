@@ -1,3 +1,4 @@
+from lizard.util.rtl.register import Register, RegisterInterface
 from pymtl import *
 from lizard.bitutil import clog2, clog2nz
 from lizard.util.rtl.interface import Interface, UseInterface
@@ -72,7 +73,8 @@ class RegisterFile(Model):
                num_write_ports,
                write_read_bypass,
                write_dump_bypass,
-               reset_values=None):
+               reset_values=None,
+               reset_data=True):
     UseInterface(
         s,
         RegisterFileInterface(dtype, nregs, num_read_ports, num_write_ports,
@@ -92,7 +94,11 @@ class RegisterFile(Model):
     s.after_write = [Wire(s.interface.Data) for _ in range(nregs)]
     s.after_set = [Wire(s.interface.Data) for _ in range(nregs)]
 
-    if reset_values is None:
+    if not reset_data:
+      assert reset_values is None
+      s.storage = [Register(RegisterInterface(s.interface.Data))
+                   for _ in range(nregs)]
+    elif reset_values is None:
       reset_values = [0 for _ in range(nregs)]
     else:
       reset_values = [int(reset_value) for reset_value in reset_values]
@@ -142,13 +148,17 @@ class RegisterFile(Model):
         else:
           s.after_set[reg_i].v = s.after_write[reg_i]
 
-      # Tick the new values into each register
-      @s.tick_rtl
-      def update(reg_i=reg_i, value=reset_values[reg_i]):
-        if s.reset:
-          s.regs[reg_i].n = value
-        else:
-          s.regs[reg_i].n = s.after_set[reg_i]
+      if reset_data:
+
+        @s.tick_rtl
+        def update(reg_i=reg_i, value=reset_values[reg_i]):
+          if s.reset:
+            s.regs[reg_i].n = value
+          else:
+            s.regs[reg_i].n = s.after_set[reg_i]
+      else:
+        s.connect(s.regs[reg_i], s.storage[reg_i].read_data)
+        s.connect(s.storage[reg_i].write_data, s.after_set[reg_i])
 
     # Handle reads
     for port in range(num_read_ports):

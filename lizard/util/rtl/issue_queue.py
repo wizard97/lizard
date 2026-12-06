@@ -1,3 +1,4 @@
+from lizard.util.rtl.register import Register, RegisterInterface
 from pymtl import *
 from lizard.util.rtl.method import MethodSpec
 from lizard.util.rtl.interface import Interface, UseInterface
@@ -81,6 +82,10 @@ class CompactingIssueQueue(Model):
     s.ready = Wire(num_slots)
     s.ordered = Wire(num_slots)
     s.occupied = [Wire(1) for _ in range(num_slots)]
+    s.payload_reg = [Register(RegisterInterface(s.interface.SlotType, enable=True))
+                     for _ in range(num_slots)]
+    s.occupied_reg = [Register(RegisterInterface(1), reset_value=0)
+                      for _ in range(num_slots)]
     s.killed = [Wire(1) for _ in range(num_slots)]
     s.shift_in = [Wire(1) for _ in range(num_slots)]
     s.shift_out = [Wire(1) for _ in range(num_slots)]
@@ -120,6 +125,10 @@ class CompactingIssueQueue(Model):
         s.add_rdy.v = not s.occupied[last] or s.shift_out[last] or s.issue[last]
 
     for i in range(num_slots):
+      s.connect(s.payload[i], s.payload_reg[i].read_data)
+      s.connect(s.occupied[i], s.occupied_reg[i].read_data)
+      s.connect(s.payload_reg[i].write_data, s.next_payload[i])
+
       @s.combinational
       def slot(i=i):
         s.occupancy[i].v = s.occupied[i]
@@ -168,17 +177,14 @@ class CompactingIssueQueue(Model):
         # Dispatch checks the original branch mask before accepting the slot.
         s.tree[leaf].v = s.payload[i] if s.grant[i] else 0
 
-      @s.tick_rtl
+      @s.combinational
       def advance(i=i, j=min(i + 1, last)):
-        if s.reset:
-          s.occupied[i].n = 0
-        else:
-          if s.shift_in[i]:
-            s.occupied[i].n = i == last or not s.killed[j]
-          elif s.killed[i] or s.issue[i] or s.shift_out[i]:
-            s.occupied[i].n = 0
-          if s.occupied[i] or s.shift_in[i]:
-            s.payload[i].n = s.next_payload[i]
+        s.occupied_reg[i].write_data.v = s.occupied[i] and not (
+            s.killed[i] or s.issue[i] or s.shift_out[i])
+        if s.shift_in[i]:
+          s.occupied_reg[i].write_data.v = i == last or not s.killed[j]
+        s.payload_reg[i].write_call.v = not s.reset and (
+            s.occupied[i] or s.shift_in[i])
 
     for i in range(last):
 

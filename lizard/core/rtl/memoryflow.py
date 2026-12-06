@@ -1,3 +1,4 @@
+from lizard.util.rtl.async_ram import AsynchronousRAM, AsynchronousRAMInterface
 from pymtl import *
 from lizard.util.rtl.interface import Interface, UseInterface
 from lizard.util.rtl.method import MethodSpec
@@ -114,12 +115,12 @@ class MemoryFlowManager(Model):
 
     s.store_address_table = RegisterFile(
         AddrSizePair(s.interface.Addr.nbits, s.interface.Size.nbits),
-        s.interface.nslots, 1, 1, False, False)
+        s.interface.nslots, 1, 1, False, False, reset_data=False)
     s.address_valid_table = RegisterFile(
         Bits(1), s.interface.nslots, 0, 2, False, False,
         [0] * s.interface.nslots)
-    s.store_data_table = RegisterFile(s.interface.Data, s.interface.nslots, 1,
-                                      1, False, False)
+    s.store_data_table = AsynchronousRAM(
+        AsynchronousRAMInterface(s.interface.Data, s.interface.nslots, 1, 1))
     s.data_valid_table = RegisterFile(
         Bits(1), s.interface.nslots, 1, 2, False, False,
         [0] * s.interface.nslots)
@@ -201,9 +202,6 @@ class MemoryFlowManager(Model):
       s.connect(port, 0)
     s.connect(s.address_valid_table.set_call, 0)
     for port in s.address_valid_table.set_in_:
-      s.connect(port, 0)
-    s.connect(s.store_data_table.set_call, 0)
-    for port in s.store_data_table.set_in_:
       s.connect(port, 0)
     s.connect(s.data_valid_table.set_call, 0)
     for port in s.data_valid_table.set_in_:
