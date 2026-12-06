@@ -3,6 +3,7 @@ from lizard.bitutil import clog2nz
 from lizard.util.rtl.method import MethodSpec
 from lizard.util.rtl.interface import Interface, IncludeSome, UseInterface
 from lizard.util.rtl.freelist import FreeList, FreeListInterface
+from lizard.util.rtl.register import Register, RegisterInterface
 from lizard.util.rtl.registerfile import RegisterFile
 from lizard.util.rtl.mux import Mux
 from lizard.util.rtl.packers import Packer
@@ -128,6 +129,70 @@ class SnapshottingFreeList(Model):
         s.free_list.release_call.v = 0
       else:
         s.free_list.release_call.v = s.revert_allocs_call
+
+  def line_trace(s):
+    return s.free_list.line_trace()
+
+
+def BranchStateSpec(nbits):
+  return MethodSpec(
+      'branch_state',
+      args=None,
+      rets={'active': Bits(nbits), 'ended': Bits(nbits)},
+      call=False,
+      rdy=False,
+  )
+
+
+class StoreCheckpointFreeList(Model):
+  """Track the unresolved older branches of each allocated store ID."""
+
+  def __init__(s, slots, checkpoints):
+    UseInterface(s, SnapshottingFreeListInterface(slots, 1, 1, checkpoints))
+    # Active ownership is sampled before same-cycle branch resolution.
+    s.require(BranchStateSpec(checkpoints))
+    s.owner = [Register(RegisterInterface(checkpoints), reset_value=0)
+               for _ in range(slots)]
+    s.current_owner = [Wire(checkpoints) for _ in range(slots)]
+    s.clear = Wire(checkpoints)
+    s.allocated = Wire(slots)
+    s.free_state = Wire(slots)
+    s.release_mask = Wire(slots)
+    s.free_list = FreeList(slots, 1, 1, free_alloc_bypass=False,
+                           release_alloc_bypass=False)
+    s.connect_m(s.alloc, s.free_list.alloc)
+    s.connect_m(s.free, s.free_list.free)
+    s.connect_m(s.set, s.free_list.set)
+    s.connect_m(s.get_state, s.free_list.get_state)
+    s.connect(s.free_state, s.free_list.get_state_state)
+    s.connect(s.free_list.release_mask, s.release_mask)
+
+    @s.combinational
+    def update():
+      s.allocated.v = s.alloc_mask[0] if s.alloc_call[0] else 0
+      s.clear.v = s.branch_state_ended
+      if s.reset_alloc_tracking_call:
+        s.clear[s.reset_alloc_tracking_target_id].v = 1
+      s.free_list.release_call.v = s.revert_allocs_call and not (
+          s.reset_alloc_tracking_call and
+          s.reset_alloc_tracking_target_id == s.revert_allocs_source_id)
+
+    for i in range(slots):
+
+      @s.combinational
+      def release(i=i):
+        # Include a store allocated on the misprediction cycle.
+        s.current_owner[i].v = (s.branch_state_active if s.allocated[i]
+                                else s.owner[i].read_data)
+        s.release_mask[i].v = (s.allocated[i] or not s.free_state[i]) and (
+            s.current_owner[i][s.revert_allocs_source_id])
+
+      @s.combinational
+      def record(i=i):
+        if s.set_call or (s.free_call[0] and s.free_index[0] == i):
+          s.owner[i].write_data.v = 0
+        else:
+          s.owner[i].write_data.v = s.current_owner[i] & ~s.clear
 
   def line_trace(s):
     return s.free_list.line_trace()
