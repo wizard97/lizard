@@ -1,3 +1,4 @@
+from lizard.util.rtl.register import Register, RegisterInterface
 from pymtl import *
 from lizard.util.rtl.interface import Interface, UseInterface
 from lizard.util.rtl.method import MethodSpec
@@ -146,6 +147,10 @@ class FreeList(Model):
 
     # 1 if free, 0 if not free
     s.free_vector = Wire(nslots)
+    used_mask = (1 << used_slots_initial) - 1
+    initial_free = Bits(nslots, ((1 << nslots) - 1) & ~used_mask)
+    s.free_bits = Register(RegisterInterface(nslots), reset_value=initial_free)
+    s.connect(s.free_vector, s.free_bits.read_data)
     s.free_masks = [Wire(nslots) for _ in range(num_free_ports + 1)]
     s.alloc_inc_base = Wire(nslots)
     s.alloc_inc = [Wire(nslots) for _ in range(num_alloc_ports + 1)]
@@ -242,23 +247,7 @@ class FreeList(Model):
     s.connect(s.set_mux.mux_in_[1], s.set_state)
     s.connect(s.set_mux.mux_select, s.set_call)
 
-    for i in range(nslots):
-      # PYMTL_BROKEN
-      # E       VerilatorCompileError:
-      # E       See "Errors and Warnings" section in the manual located here
-      # E       http://www.veripool.org/projects/verilator/wiki/Manual-verilator
-      # E       for more details on various Verilator warnings and error messages.
-      # E
-      # E       %Error: FreeList_0x746f0046bfa78af3.v:127: Can't find definition of variable: True
-      # E       %Error: Exiting due to 1 error(s)
-      # Resolved by using the ternary operator
-
-      @s.tick_rtl
-      def update(i=i, free=(1 if i >= used_slots_initial else 0)):
-        if s.reset:
-          s.free_vector[i].n = free
-        else:
-          s.free_vector[i].n = s.set_mux.mux_out[i]
+    s.connect(s.free_bits.write_data, s.set_mux.mux_out)
 
     s.connect(s.get_state_state, s.free_vector)
 

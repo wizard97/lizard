@@ -172,7 +172,8 @@ class ControlFlowManager(Model):
 
     s.seq = SequenceAllocator(SequenceAllocatorInterface(seqidx_nbits))
     # The redirect registers (needed for sync reset)
-    s.reset_redirect_valid_ = Wire(1)
+    s.reset_redirect_valid_ = Register(RegisterInterface(1))
+    s.connect(s.reset_redirect_valid_.write_data, s.reset)
 
     # The OR of all the redirect signals
     s.is_redirect_ = Wire(1)
@@ -283,10 +284,10 @@ class ControlFlowManager(Model):
     # This prioritizes reset redirection, then exceptions, then a branch reidrect call
     @s.combinational
     def handle_check_redirect():
-      s.is_redirect_.v = s.reset_redirect_valid_ or s.commit_redirect_ or s.branch_redirect_
+      s.is_redirect_.v = s.reset_redirect_valid_.read_data or s.commit_redirect_ or s.branch_redirect_
       s.check_redirect_redirect.v = s.is_redirect_
       s.check_redirect_target.v = 0
-      if s.reset_redirect_valid_:
+      if s.reset_redirect_valid_.read_data:
         s.check_redirect_target.v = reset_vector
       elif s.commit_redirect_:
         s.check_redirect_target.v = s.commit_redirect_target_
@@ -358,7 +359,3 @@ class ControlFlowManager(Model):
       if s.commit_redirect_:
         # On an exception, the tail = head + 1, since head will be incremented
         s.seq.rollback_idx.v = s.seq.get_head_idx
-
-    @s.tick_rtl
-    def handle_reset():
-      s.reset_redirect_valid_.n = s.reset
