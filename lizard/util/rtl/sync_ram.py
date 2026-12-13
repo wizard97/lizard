@@ -1,3 +1,5 @@
+"""Synchronous RAM with optional forwarding, read enables and byte masks."""
+
 from pymtl import *
 from lizard.bitutil import clog2nz
 from lizard.util.rtl.interface import Interface, UseInterface
@@ -7,17 +9,43 @@ from lizard.util.rtl.types import canonicalize_type
 
 
 class SynchronousRAMInterface(Interface):
+  """Define the read and write methods for a synchronous RAM.
+
+  dtype gives the word type or bit width. nwords gives the depth.
+  num_read_ports and num_write_ports set independent port counts.
+  write_forwarding returns the new word on a read/write collision.
+  read_enable gates address sampling. byte_enable adds one mask bit
+  per byte. Both require one read and one write port without forwarding.
+  inspect adds a simulation-only asynchronous read to a 1R1W memory.
+  """
 
   def __init__(s,
                dtype,
                nwords,
                num_read_ports,
                num_write_ports,
-               write_forwarding=False):
+               write_forwarding=False,
+               read_enable=False,
+               byte_enable=False,
+               inspect=False):
     s.Addr = Bits(clog2nz(nwords))
     s.Data = canonicalize_type(dtype)
     s.WriteForwarding = write_forwarding
     s.NumWords = nwords
+    s.ReadEnable = read_enable
+    s.ByteEnable = byte_enable
+    if read_enable or byte_enable or inspect:
+      assert num_read_ports == num_write_ports == 1
+    if read_enable or byte_enable:
+      assert not write_forwarding
+    write_args = {'addr': s.Addr, 'data': s.Data}
+    if byte_enable:
+      assert s.Data.nbits % 8 == 0
+      write_args['mask'] = s.Data.nbits // 8
+    debug = []
+    if inspect:
+      debug.append(MethodSpec('inspect', args={'index': s.Addr}, rets={'word': s.Data},
+                              call=False, rdy=False))
 
     ordering_chains = [
         s.bypass_chain('write', 'read_result', write_forwarding),
@@ -30,7 +58,7 @@ class SynchronousRAMInterface(Interface):
                 args={
                     'addr': s.Addr,
                 },
-                call=False,
+                call=read_enable,
                 rdy=False,
                 count=num_read_ports),
             MethodSpec(
@@ -43,15 +71,12 @@ class SynchronousRAMInterface(Interface):
                 count=num_read_ports),
             MethodSpec(
                 'write',
-                args={
-                    'addr': s.Addr,
-                    'data': s.Data,
-                },
+                args=write_args,
                 rets=None,
                 call=True,
                 rdy=False,
                 count=num_write_ports),
-        ],
+        ] + debug,
         ordering_chains=ordering_chains,
     )
 
@@ -61,8 +86,14 @@ class SynchronousRAMInterface(Interface):
 class SynchronousRAM(Model):
   """Sample read addresses on the clock edge and optionally forward writes.
 
-  With write forwarding enabled, a read returns the new value on an
-  address collision with a write sampled on the same edge.
+  interface is a SynchronousRAMInterface describing the word type,
+  port counts and optional features. With write forwarding enabled, a read
+  returns the new value on a same-edge write to the same address.
+
+  The 1R1W variant also supports gated reads and byte writes. A disabled
+  read holds the last output, and a collision returns the old word. These
+  modes are mutually exclusive with forwarding. The optional asynchronous
+  inspect method is for simulation only.
   """
 
   def __init__(s, interface):
@@ -71,6 +102,11 @@ class SynchronousRAM(Model):
     num_read_ports = len(s.read_result_data)
     num_write_ports = len(s.write_data)
     s.regs = [Wire(s.interface.Data) for _ in range(nwords)]
+    if 'inspect' in interface.methods:
+      @s.combinational
+      def inspect_word():
+        s.inspect_word.v = s.regs[s.inspect_index]
+
     if num_read_ports == 1 and num_write_ports == 1:
       s._single_read_write_ports()
     else:
@@ -81,11 +117,14 @@ class SynchronousRAM(Model):
     s.vmark_as_bram = True
     s.ram_word = Wire(s.interface.Data)
 
-    @s.tick_rtl
-    def access_array():
-      if s.write_call[0]:
-        s.regs[s.write_addr[0]].n = s.write_data[0]
-      s.ram_word.n = s.regs[s.set_read_address_addr[0]]
+    if s.interface.ByteEnable or s.interface.ReadEnable:
+      s._enabled_ports()
+    else:
+      @s.tick_rtl
+      def access_array():
+        if s.write_call[0]:
+          s.regs[s.write_addr[0]].n = s.write_data[0]
+        s.ram_word.n = s.regs[s.set_read_address_addr[0]]
 
     if s.interface.WriteForwarding:
       s.forward_hit = Register(RegisterInterface(1), reset_value=0)
@@ -102,6 +141,32 @@ class SynchronousRAM(Model):
                               else s.ram_word)
     else:
       s.connect(s.read_result_data[0], s.ram_word)
+
+  def _enabled_ports(s):
+    if s.interface.ByteEnable:
+      lanes = s.interface.Data.nbits // 8
+
+      @s.tick_rtl
+      def write_bytes():
+        if s.write_call[0]:
+          for b in range(lanes):
+            if s.write_mask[0][b]:
+              s.regs[s.write_addr[0]][8*b:8*b+8].n = s.write_data[0][8*b:8*b+8]
+    else:
+      @s.tick_rtl
+      def write_word():
+        if s.write_call[0]:
+          s.regs[s.write_addr[0]].n = s.write_data[0]
+
+    if s.interface.ReadEnable:
+      @s.tick_rtl
+      def read_enabled():
+        if s.set_read_address_call[0]:
+          s.ram_word.n = s.regs[s.set_read_address_addr[0]]
+    else:
+      @s.tick_rtl
+      def read_word():
+        s.ram_word.n = s.regs[s.set_read_address_addr[0]]
 
   def _multiple_ports(s, num_read_ports, num_write_ports):
     s.ram_read_data = [Wire(s.interface.Data) for _ in range(num_read_ports)]

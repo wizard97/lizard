@@ -20,3 +20,91 @@ The i9 uses an ECP5-45K in CABGA381 at speed grade 6. The board PLL clocks the c
       PYMTL_SRC=/path/to/pymtl PYMTL_DEPS=/path/to/py27-deps THREADS=2
 
 Efinity's setup exports a Python 3 environment. The generator runs stock Python 2 with that environment removed. Ti375 builds use the C529 C4 timing model and the original LPDDR4 PHY and a dedicated 165 MHz AXI PLL. Default seed 37 with two routing threads reached 165.180 MHz with +0.007 ns setup and +0.012 ns hold slack at 165 MHz. Read the axi0_ACLK Fmax and timing slack in ti375/outflow/lizard_ti375_dram.timing.rpt, total usage in lizard_ti375_dram.place.rpt, and per-hierarchy usage in lizard_ti375_dram.hier_util.rpt.
+
+## Cached demo wrappers
+
+[gen_cache.py](gen_cache.py) instantiates the [shared caches](../lizard/cache/README.md)
+and emits the `lizard_icache` and `lizard_dcache` adapters used by the game
+demos. The i9 profile uses `DirectMappedDCache` and both Ti375 profiles use
+`SplitPortDCache`. The adapters translate method handshakes combinationally. The
+uncached timing targets above remain independent.
+
+| Profile | I-cache | D-cache | Data interface |
+| --- | --- | --- | --- |
+| `i9` | 16 KiB, 4 ways, 16 B lines | 16 KiB, direct, distributed tags | One tagged channel |
+| `ti375-doom` | 32 KiB, 4 ways, 64 B lines | 32 KiB, 2 ways, 64 B lines | Split load/store, archived Doom scheduling |
+| `ti375` | 32 KiB, 4 ways, 64 B lines | 32 KiB, 2 ways, 64 B lines | Split load/store with overlap and wakeup hints |
+
+Run from the repository root with the dependencies described above.
+
+```sh
+export PYTHONPATH="$PWD:$PYMTL_SRC:$PYMTL_DEPS"
+export PYTHONHASHSEED=0
+python2 -m fpga_demo.gen_cache i9 > /tmp/i9-caches.sv
+python2 -m fpga_demo.gen_cache ti375-doom > /tmp/ti375-doom-caches.sv
+python2 -m fpga_demo.gen_cache ti375 > /tmp/ti375-caches.sv
+python2 -m fpga_demo.gen_cache ti375 --inspect > /tmp/ti375-sim-caches.sv
+python2 fpga_demo/tests/compare.py
+```
+
+Use the generated file in place of both handwritten cache files in the
+corresponding demo. The wrappers check that `INDEX_BITS` matches the
+elaborated size. Use `--inspect` only for the simulation frame checker.
+
+The comparison suite uses Verilator 5 with timing support and reads the
+reference files via `git show` from local commits
+`5cafd162a6b44913cdfed3ad4b2647b51a713e4e` and
+`8e2dc6f9fe323003535907e08107c3915581e81f` (archived Ti375 D-cache).
+It checks control and event outputs every non-reset cycle and payloads
+when valid, including stalls, faults, invalidations, fences and overlapping
+requests. It also exercises direct-mapped fetch and smaller data caches.
+To repeat the Ti375 checks with the vendor RAM in the reference design, run
+
+```sh
+python2 fpga_demo/tests/compare.py --seed 97 \
+  --efx-ram10 "$EFINITY_HOME/sim_models/verilog/efx_ram10.v" ti375 ti375-doom
+```
+
+### Ti375 Doom at 165 MHz
+
+Use the `ti375` profile for the P1 HDMI demo with speculative load wakeup.
+The timing comparison used the archived processor based on `2548a29` with
+`LIZARD_EFX_PREDICTOR_RAM` enabled. Only the two cache sources changed.
+The uncached timing target at the top of this page builds a different system.
+
+For the Ti375C529 C4 in Efinity 2026.2.305, use TIMING_3, four threads,
+placer effort 2 and seed 18491 for the four-model D-cache with per-slot
+replies and parallel I-cache hit selection. Route against a 5.985 ns
+objective and check setup and hold separately at the 165 MHz PLL frequency.
+Seed 18491 reached 168.577 MHz with +0.129 ns setup and +0.012 ns hold on
+the core. The clock remains at 165 MHz.
+
+The original six seeds were used to choose between cache implementations.
+Seed 59 on the last row reached 167.001 MHz but failed hold by 0.005 ns.
+
+| Cache RTL | Best routed MHz | Seeds closing at 165 MHz |
+| --- | ---: | --- |
+| Handwritten | 167.168 | 7, 13, 23, 53 (4/6) |
+| Flat PyMTL | 166.528 | 7, 13, 23 (3/6) |
+| Initial four-model PyMTL | 164.555 | None (0/6) |
+| Four-model PyMTL with revised queue and probe | 166.861 | 53, 59 (2/6) |
+| Four-model PyMTL with per-slot replies and parallel I-cache hits | 168.435 | 7, 13, 23, 31, 53 (5/6) |
+
+An independent comparison used 48 additional seeds per design, sampled
+with `random.Random(20261213).sample(range(10000, 30000), 48)` in Python 3.
+Both designs used the same seeds. A pass requires at least 165 MHz routed
+Fmax and nonnegative setup and hold slack on the core, pixel and HDMI clocks.
+
+| Cache RTL | Mean MHz | Median MHz | Best MHz | Closing at 165 MHz |
+| --- | ---: | ---: | ---: | ---: |
+| Handwritten | 166.439 | 166.597 | 169.377 | 40/48 |
+| Four-model PyMTL with per-slot replies and parallel I-cache hits | 165.715 | 165.810 | 168.577 | 32/48 |
+
+The mean paired difference was −0.723 MHz (PyMTL minus handwritten).
+The 90% paired t interval was −1.246 to −0.201 MHz, extending outside the
+preselected ±1 MHz equivalence margin. PyMTL met the original two-thirds
+closure target. The reference closed on eight more seeds in this comparison.
+
+With the 165 MHz DDR model and two adapter cycles, the cache implementations
+produced identical replay logs across 28 workloads. Doom took 4,316,939
+cycles for three frame intervals, projecting to 114.66 FPS in simulation.
