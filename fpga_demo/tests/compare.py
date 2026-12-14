@@ -36,11 +36,14 @@ def checker(cache, index_bits):
       difference = '(inspect_byte[8] !== ref_inspect_byte[8] || (inspect_byte[8] && %s))' % difference
     checks.append('if (%s && %s) $fatal(1, "cycle %%0d %s expected %%h got %%h", cycle, ref_%s, %s);'
                   % (enable, difference, name, name, name))
+  parameters = '.INDEX_BITS(%d)' % index_bits
+  if isinstance(cache, SplitPortDCache):
+    parameters += ', .ADDRESS_BITS(%d)' % cache.take_read_address.nbits
   return '\n'.join([
       'module checked_cache('+', '.join(ports)+');',
       'integer cycle = 0;', '\n'.join(declarations),
       'lizard_dut candidate(.*);',
-      'golden #(.INDEX_BITS(%d)) reference(%s, .*);' % (index_bits, ', '.join(connections)),
+      'golden #(%s) reference(%s, .*);' % (parameters, ', '.join(connections)),
       'always @(posedge clk) begin cycle <= cycle+1; if (!reset) begin',
       '\n'.join(checks), 'end end', 'endmodule'])
 
@@ -60,6 +63,10 @@ def compare(args, profile, kind):
     model = ICache(index_bits=index_bits, ways=1)
   elif profile == 'i9-small':
     model = DirectMappedDCache(index_bits=index_bits, inspect=True)
+  elif profile in ('ti375-cached', 'ti375-wide'):
+    address_bits = 25 if profile == 'ti375-wide' else 23
+    model = demo_caches('ti375', inspect=True, hints=False, data_address_bits=address_bits)[1]
+    defines.append('TEST_LINE_BITS=%d' % address_bits)
   elif profile == 'ti375-small':
     model = SplitPortDCache(index_bits=index_bits, inspect=True)
   else:
@@ -72,7 +79,7 @@ def compare(args, profile, kind):
     defines.extend(['QUEUED', 'LIZARD_DCACHE_WAYS=2', 'LIZARD_DCACHE_LINE_BITS=6',
                     'LIZARD_DCACHE_WB_QUEUE', 'LIZARD_DCACHE_MISS_SLOT',
                     'LIZARD_DCACHE_STREAM', 'LIZARD_SPLIT_DATA_PORTS'])
-    if profile != 'ti375-doom':
+    if profile in ('ti375', 'ti375-small'):
       defines.append('LIZARD_SPECULATIVE_LOAD_WAKEUP')
     if args.efx_ram10:
       sources.append(os.path.abspath(args.efx_ram10))
@@ -119,6 +126,7 @@ if __name__ == '__main__':
   parser.add_argument('--efx-ram10', help='path to the vendor efx_ram10.v simulation model')
   parser.add_argument('--seed', type=int, default=1)
   parser.add_argument('profiles', nargs='*', default=['i9', 'ti375', 'ti375-doom',
+                                                     'ti375-cached', 'ti375-wide',
                                                      'i9-direct', 'ti375-direct',
                                                      'i9-small', 'ti375-small'])
   args = parser.parse_args()

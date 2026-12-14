@@ -65,7 +65,8 @@ class Proc(Model):
   8. Commit: Reorder the instruction in a ROB and retire then when they reach the head
   """
 
-  def __init__(s, interface, MemMsg, config=None):
+  def __init__(s, interface, MemMsg, config=None, ram_layout=None):
+    """Build the processor with an optional layout for synchronous predictor RAMs."""
     if config is None:
       config = ProcConfig()
     types = BackendTypes(config)
@@ -213,7 +214,8 @@ class Proc(Model):
               history_bits=config.history_bits,
               capture_bits=capture_bits)
       s.btb = PipelinedBranchPredictor(
-          target_predictor_config, ras_config, direction_predictor_config)
+          target_predictor_config, ras_config, direction_predictor_config,
+          ram_layout=ram_layout)
     else:
       s.btb = BranchPredictor(
           config.btb_index_bits,

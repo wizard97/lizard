@@ -12,7 +12,8 @@ from lizard.util.rtl.sync_ram import SynchronousRAM, SynchronousRAMInterface
 class PipelinedTargetBuffer(Model):
   """Read a jump target on the cycle after its lookup is accepted."""
 
-  def __init__(s, index_bits, address_bits):
+  def __init__(s, index_bits, address_bits, ram_layout=None):
+    """Store the tag and target using the optional physical ram_layout."""
     key_hi = 2 + index_bits
     key_end = key_hi + index_bits
     tag_bits = address_bits - key_hi
@@ -29,7 +30,8 @@ class PipelinedTargetBuffer(Model):
         InvalidateAllSpec(),
     ]))
     s.ram = SynchronousRAM(
-        SynchronousRAMInterface(entry_bits, 1 << index_bits, 1, 1, write_forwarding=True))
+        SynchronousRAMInterface(entry_bits, 1 << index_bits, 1, 1,
+                                write_forwarding=True, layout=ram_layout))
     s.clearing = Register(RegisterInterface(1), reset_value=1)
     s.clear_index = Register(RegisterInterface(index_bits, enable=True), reset_value=0)
     s.request_valid = Register(RegisterInterface(1), reset_value=0)

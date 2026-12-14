@@ -190,6 +190,8 @@ def check_data(cache, split, beats):
 
 def test_data():
   check_data(DirectMappedDCache(index_bits=9, inspect=True), False, 2)
+  check_data(SplitPortDCache(index_bits=10, overlap=True, hints=False,
+                             mask_only_writes=True, inspect=True), True, 8)
   for overlap in (False, True):
     check_data(SplitPortDCache(index_bits=10, overlap=overlap, hints=overlap, inspect=True), True, 8)
 

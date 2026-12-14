@@ -13,15 +13,16 @@ class CacheArrays(Model):
 
   layout supplies the way count, bank geometry and address slices.
   inspect adds a simulation-only byte lookup across all ways.
+  mask_only_writes ties the bank enable high and gates writes per byte.
   """
 
-  def __init__(s, layout, inspect):
+  def __init__(s, layout, inspect, mask_only_writes=False):
     methods = probe_methods(layout) + [service_method(layout)]
     if inspect:
       methods.append(DCacheInterface(layout.address_bits, inspect=True)['inspect'])
     UseInterface(s, Interface(methods))
     build_tags(s, layout, inspect)
-    build_data_banks(s, layout, inspect)
+    build_data_banks(s, layout, inspect, int(mask_only_writes))
 
 
 def build_tags(s, layout, inspect):
@@ -113,9 +114,10 @@ def build_tags(s, layout, inspect):
     s.connect(s.st_victim, 0)
 
 
-def build_data_banks(s, layout, inspect):
+def build_data_banks(s, layout, inspect, mask_only_writes):
   """Build the banks on s from layout, with an optional inspect port.
 
+  mask_only_writes removes the redundant bank-wide write enable.
   Low set bits select a bank. Upper set bits and the beat select its row.
   """
   sb = layout.set_bits
@@ -147,10 +149,9 @@ def build_data_banks(s, layout, inspect):
       s.banks[n].lookup_index.v = s.engine_row if victim else s.lookup_load_row
       s.banks[n].write_addr.v = s.engine_row if fill else s.store_row
       s.banks[n].write_data.v = s.service_data if fill else s.update_data
-      s.banks[n].write_call.v = fill or store
-
-      # All ways in a bank see the write address. Only the chosen way gets a nonzero
-      # mask, with all bytes enabled on refill.
+      # The mask is zero for every inactive bank and way, so a masked SRAM
+      # can safely keep its bank-wide enable high even on idle cycles.
+      s.banks[n].write_call.v = mask_only_writes or fill or store
       s.banks[n].write_mask.v = (ALL_LANES if fill and s.service_way == w else
                            s.update_mask if store and s.st_way == w else 0)
 

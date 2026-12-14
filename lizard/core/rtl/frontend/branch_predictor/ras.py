@@ -63,7 +63,9 @@ class ReturnAddressStack(Model):
   then updates the speculative stack registers.
   """
 
-  def __init__(s, depth, address_bits, snapshot_bits, synchronous_snapshots=False):
+  def __init__(s, depth, address_bits, snapshot_bits, synchronous_snapshots=False,
+               ram_layout=None):
+    """Apply ram_layout only when snapshots use synchronous storage."""
     word_bits = address_bits - 2
     stack_bits = depth * word_bits
     count_bits = clog2nz(depth + 1)
@@ -120,7 +122,8 @@ class ReturnAddressStack(Model):
     s.restore_due = Wire(1)
     if synchronous_snapshots:
       s.snapshot = SynchronousRAM(
-          SynchronousRAMInterface(entry_bits, snapshots, 1, 1, write_forwarding=True))
+          SynchronousRAMInterface(entry_bits, snapshots, 1, 1, write_forwarding=True,
+                                  layout=ram_layout))
       s.connect(s.snapshot.set_read_address_addr[0], s.restore)
       s.connect(s.saved, s.snapshot.read_result_data[0])
       s.restore_pending = Register(RegisterInterface(1), reset_value=0)

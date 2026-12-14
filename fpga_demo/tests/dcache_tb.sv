@@ -4,6 +4,11 @@ module tb;
     `include "mem_msg.svh"
 
     localparam int UNCACHED_BIT = 28;
+`ifdef TEST_LINE_BITS
+    localparam int ADDR_BITS = `TEST_LINE_BITS;
+`else
+    localparam int ADDR_BITS = 23;
+`endif
     logic clk = 0, reset = 1, fence_request = 0;
     logic request_call, load_call, store_call, response_call, store_ack_call;
     request_t request, load_request, store_request;
@@ -17,12 +22,12 @@ module tb;
     response_t memory_response;
     wire line_write_valid, line_read_valid, load_hint_admit, load_hint_valid;
     wire [1:0] load_hint_tag;
-    wire [22:0] line_write_address, line_read_address;
+    wire [ADDR_BITS-1:0] line_write_address, line_read_address;
     wire [511:0] line_write_data;
     logic line_write_ready, line_read_ready, line_write_done, line_read_done;
     logic line_write_failed, line_read_failed;
     logic [511:0] line_read_data;
-    logic [22:0] inspect_address;
+    logic [ADDR_BITS-1:0] inspect_address;
     wire [8:0] inspect_byte;
     checked_cache pair(.*);
 
@@ -37,6 +42,7 @@ module tb;
         logic [2:0] size;
         size = 3'(1 << $urandom_range(3));
         address = 64'($urandom_range(15)) * 8 + 64'($urandom_range(3)) * 65536;
+        if (ADDR_BITS > 23) address[24:23] = 2'($urandom);
         if (size != 0) address += 64'($urandom_range(7)) & ~(64'(size)-1);
         if ($urandom_range(25) == 0) address[UNCACHED_BIT] = 1;
         if ($urandom_range(26) == 0) address[0] = 1;
@@ -62,7 +68,7 @@ module tb;
             line_read_failed = line_read_done && $urandom_range(37) == 0;
             if (line_read_done)
                 for (int b=0; b<16; b++) line_read_data[b*32 +: 32] = $urandom;
-            inspect_address = 23'($urandom_range(3))*65536 + 23'($urandom_range(127));
+            inspect_address = ADDR_BITS'($urandom_range(3))*65536 + ADDR_BITS'($urandom_range(127));
             request = transaction(1'($urandom));
             load_request = transaction(0);
             store_request = transaction(1);
