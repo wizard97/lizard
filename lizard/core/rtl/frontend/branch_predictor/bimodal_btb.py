@@ -13,7 +13,7 @@ from lizard.util.rtl.sync_ram import SynchronousRAM, SynchronousRAMInterface
 class BimodelBtb(Model):
   """Predict a matching unconditional target or a conditional target whose counter is taken."""
 
-  def __init__(s, index_bits, address_bits, raw_index, pipelined=False):
+  def __init__(s, index_bits, address_bits, raw_index, pipelined=False, ram_layout=None):
     """Configure the table size, supported PC range, and lookup timing.
 
     Args:
@@ -22,6 +22,7 @@ class BimodelBtb(Model):
         Both must be four-byte aligned and below 2**address_bits.
       raw_index: Use the low word-PC bits directly. If False, XOR them with
         the next equally wide group of word-PC bits.
+      ram_layout: Optional physical layout for the synchronous fetch tables.
       pipelined: If False, select the entry combinationally from
         predict_target(pc). If True, request_fetch_prediction(pc) supplies
         the address to separate synchronous target and counter RAMs alongside
@@ -76,9 +77,11 @@ class BimodelBtb(Model):
       s.training_counters = AsynchronousRAM(
           AsynchronousRAMInterface(counter_bits, entries, 1, 1))
       s.fetch_targets = SynchronousRAM(
-          SynchronousRAMInterface(counter_lo, entries, 1, 1, write_forwarding=True))
+          SynchronousRAMInterface(counter_lo, entries, 1, 1, write_forwarding=True,
+                                  layout=ram_layout))
       s.fetch_counters = SynchronousRAM(
-          SynchronousRAMInterface(counter_bits, entries, 1, 1, write_forwarding=True))
+          SynchronousRAMInterface(counter_bits, entries, 1, 1, write_forwarding=True,
+                                  layout=ram_layout))
       s.fetch_index = Register(RegisterInterface(index_bits))
       s.request_index = Wire(index_bits)
       s.connect(s.fetch_index.write_data, s.request_index)

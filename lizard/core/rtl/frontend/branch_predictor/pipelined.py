@@ -23,7 +23,8 @@ class PipelinedBranchPredictor(Model):
   whether either result should replace the prediction carried by the instruction.
   """
 
-  def __init__(s, target_predictor_config, ras_config, direction_predictor_config):
+  def __init__(s, target_predictor_config, ras_config, direction_predictor_config,
+               ram_layout=None):
     """Build a predictor from its elaboration-time component configurations.
 
     target_predictor_config (TargetPredictorConfig) selects fast BTB indexing
@@ -32,6 +33,8 @@ class PipelinedBranchPredictor(Model):
     storage. Use None to omit return prediction.
     direction_predictor_config is a GShareDirectionConfig or a
     HashedPerceptronDirectionConfig. Use None to omit late direction correction.
+    ram_layout optionally selects physical packing and forwarding register
+    enables for the synchronous predictor memories.
     """
     target = target_predictor_config
     address_bits = target.address_bits
@@ -40,7 +43,7 @@ class PipelinedBranchPredictor(Model):
     UseInterface(s, BranchPredictorInterface(True, indirect_targets_only, parallel_btb))
     s.btb = BimodelBtb(
         target.fast_index_bits, address_bits,
-        target.indexing is FastBtbIndex.RAW_PC, parallel_btb)
+        target.indexing is FastBtbIndex.RAW_PC, parallel_btb, ram_layout=ram_layout)
     if parallel_btb:
       s.connect_m(s.btb.request_fetch_prediction, s.request_fetch_prediction)
     s.connect(s.btb.predict_target_pc, s.predict_target_pc)
@@ -56,7 +59,7 @@ class PipelinedBranchPredictor(Model):
     if ras_config is not None:
       s.ras = ReturnAddressStack(
           ras_config.depth, address_bits, ras_config.snapshot_bits,
-          ras_config.snapshot_read is RasSnapshotRead.SYNCHRONOUS)
+          ras_config.snapshot_read is RasSnapshotRead.SYNCHRONOUS, ram_layout=ram_layout)
       s.connect(s.ras.predict_return_is_return, s.predict_target_is_return)
       s.connect(s.ras.predict_return_jalr_imm_is_zero,
                 s.predict_target_jalr_imm_is_zero)
@@ -111,7 +114,8 @@ class PipelinedBranchPredictor(Model):
             direction_config.index_bits, direction_config.weight_bits,
             direction_config.histories, direction_config.threshold,
             direction_config.capture_bits, address_bits,
-            direction_config.clear_bits, lookahead=lookahead)
+            direction_config.clear_bits, lookahead=lookahead,
+            ram_layout=ram_layout)
         if lookahead:
           s.connect_m(s.direction.request_fetch_prediction, s.request_fetch_prediction)
       s.connect(s.direction.request_prediction_pc, s.request_prediction_pc)
@@ -132,7 +136,8 @@ class PipelinedBranchPredictor(Model):
       s.connect(s.read_prediction_taken, 0)
 
     if target.jump_index_bits:
-      s.jump_targets = PipelinedTargetBuffer(target.jump_index_bits, address_bits)
+      s.jump_targets = PipelinedTargetBuffer(
+          target.jump_index_bits, address_bits, ram_layout=ram_layout)
       s.connect(s.jump_targets.request_target_pc, s.request_prediction_pc)
       s.connect(s.jump_targets.record_target_pc, s.report_resolved_branch_pc)
       s.connect(s.jump_targets.record_target_target, s.report_resolved_branch_target)

@@ -14,6 +14,7 @@ from pymtl.tools.translation import verilog
 from lizard.config import general
 from lizard.core.rtl.frontend.branch_predictor.config import DirectionPredictorMode, PredictorMode
 from lizard.core.rtl.memoryflow import StoreForwardingMode
+from lizard.util.rtl.sync_ram import SynchronousRAMLayout
 
 
 def stabilize_module_names(model, aliases, preserve_legacy_names,
@@ -28,6 +29,9 @@ def stabilize_module_names(model, aliases, preserve_legacy_names,
     module, serialized = stable_hash.split(' ', 1)
     constructor_args = json.loads(serialized)
     constructor_args.pop('types', None)
+    # An unspecified RAM layout keeps the original processor module names.
+    if constructor_args.get('ram_layout') is None:
+        constructor_args.pop('ram_layout', None)
     if 'kwargs' in constructor_args:
         constructor_args['kwargs'].pop('types', None)
     if not constructor_args.get('prioritize_oldest_memory_slot'):
@@ -126,6 +130,14 @@ parser.add_argument('--predictor', dest='predictor_mode',
 parser.add_argument('--direction-predictor',
                     choices=[mode.value for mode in DirectionPredictorMode],
                     help='select the algorithm for pipelined direction prediction')
+parser.add_argument('--predictor-lane-bits', type=int, default=1,
+                    help='round synchronous predictor words up to this lane width')
+parser.add_argument('--predictor-narrow-bits', type=int, default=0,
+                    help='keep predictor words up to this width unpadded')
+parser.add_argument('--gate-predictor-forward-data', action='store_true', default=False,
+                    help='enable predictor bypass data registers only on writes')
+parser.add_argument('--predictor-block-ram', action='store_true', default=False,
+                    help='prefer block RAM for fast BTB and perceptron tables')
 parser.add_argument('--perceptron-lookahead', action='store_true')
 parser.add_argument('--perceptron-index-bits', type=int, choices=range(1, 13))
 parser.add_argument('--perceptron-weight-bits', type=int, choices=range(2, 17))
@@ -151,10 +163,7 @@ parser.add_argument('--load-slots', type=int, choices=(1, 2, 4))
 parser.add_argument('--spec', dest='speculation_depth', type=int)
 parser.add_argument('--multiply-stages', type=int, choices=(1, 2, 4))
 
-parser.add_argument('--cached-board', choices=['i9', 'ti375'], default=None,
-                    help='map the cached board predictor memories to FPGA RAM')
 overrides = vars(parser.parse_args())
-cached_board = overrides.pop('cached_board')
 if 'predictor_mode' in overrides:
     overrides['predictor_mode'] = PredictorMode(overrides['predictor_mode'])
 if 'direction_predictor' in overrides:
@@ -164,10 +173,17 @@ if 'store_forwarding_mode' in overrides:
         overrides['store_forwarding_mode'])
 profile = PROFILES[overrides.pop('profile')]
 i9_128_layout = overrides.pop('i9_128_layout')
+predictor_block_ram = overrides.pop('predictor_block_ram')
+try:
+    ram_layout = SynchronousRAMLayout(
+        lane_bits=overrides.pop('predictor_lane_bits'),
+        narrow_bits=overrides.pop('predictor_narrow_bits'),
+        gate_forward_data=overrides.pop('gate_predictor_forward_data'))
+except ValueError as error:
+    parser.error(str(error))
+if ram_layout == SynchronousRAMLayout():
+    ram_layout = None
 config = attr.evolve(general.DefaultConfig(profile), **overrides)
-if cached_board and not (config.perceptron_lookahead and config.ras_bram and
-                         config.jump_target_index_bits and config.parallel_btb):
-    parser.error('--cached-board requires the cached predictor flags from fpga_demo/Makefile.')
 if (config.integer_issue_slots < 2 or config.memory_issue_slots < 2 or
         config.rob_size < 2 or config.rob_size & (config.rob_size - 1)):
     parser.error('Use at least two slots per queue and a power-of-two ROB.')
@@ -180,6 +196,8 @@ if config.direction_predictor is DirectionPredictorMode.HASHED_PERCEPTRON:
     if (len(config.perceptron_histories) < 2 or min(config.perceptron_histories) < 0 or
             max(config.perceptron_histories) < 2 or config.perceptron_threshold < 0):
         parser.error('Use at least two perceptron history lengths and a nonnegative threshold.')
+if predictor_block_ram and not (config.enable_btb and config.perceptron_lookahead):
+    parser.error('Predictor block RAM requires the BTB and perceptron lookahead.')
 if config.perceptron_lookahead and (
         not config.parallel_btb or
         config.direction_predictor is not DirectionPredictorMode.HASHED_PERCEPTRON):
@@ -220,7 +238,7 @@ for msg, layout in (
 ):
     assert {name: (field.start, field.stop) for name, field in msg.bitfields.items()} == layout
 
-cpu = Proc(ProcInterface(), messages, config)
+cpu = Proc(ProcInterface(), messages, config, ram_layout=ram_layout)
 cpu.explicit_modulename = 'proc'
 cpu.elaborate()
 # PyMTL hashes the address of callable constructor arguments into module names.
@@ -241,14 +259,19 @@ else:
 if config.enable_btb:
     aliases[cpu.fetch.class_name] = 'Fetch_0x6047cd6b0e985b9d'
 stabilize_module_names(cpu, aliases, not config.prioritize_store_addresses)
+
+if predictor_block_ram:
+    # Yosys otherwise builds the small predictor tables from distributed RAM.
+    tables = [cpu.btb.btb.fetch_targets, cpu.btb.btb.fetch_counters]
+    for bank in cpu.btb.direction.banks:
+        tables.extend((bank.predict_ram, bank.train_ram))
+    for ram in tables:
+        ram.vannotate_arrays = {'regs': '(* ram_style = "block" *)'}
+
 source = StringIO()
 verilog.translate(cpu, source)
 # Match upstream gen_verilog.py's SystemVerilog conversion.
 rtl = re.sub(r'\b(?:wire|reg)\b', 'logic', source.getvalue())
 rtl = re.sub(r'^`default_nettype[^\n]*\n', '', rtl, flags=re.M)
-if cached_board:
-    from predictor_ram import map_predictor_memories
-    rtl = map_predictor_memories(rtl, cpu.btb, cached_board)
-
 with open('proc.sv', 'w') as output:
     output.write(rtl)

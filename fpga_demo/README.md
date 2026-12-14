@@ -41,6 +41,11 @@ Both Ti375 targets enable overlapping data accesses with speculative load
 wakeup disabled. The processor's existing buffered load forwarding and
 issue-time ALU wakeup stay enabled on both boards.
 
+The 8 MiB Ti375 profile uses only the RAM10 byte enables for data writes.
+An inactive bank always receives a zero byte mask. The 32 MiB profile
+retains the bank-wide enable because it gave better routed timing for the
+wider tags. Both configurations use the same PyMTL SRAM and cache logic.
+
 ```sh
 make -C fpga_demo cached-i9 cached-ti375 cached-ti375-wide \
     PYMTL_SRC="$PYMTL_SRC" PYMTL_DEPS="$PYMTL_DEPS"
@@ -74,11 +79,39 @@ Both use the processor's packed MemMsg layout checked by
   Preserve the full byte address on every path, including bits 24 and 23
   on the wide target.
 
-The cached profiles select the hashed perceptron predictor and map its
-synchronous arrays in [predictor_ram.py](common/predictor_ram.py). Define
-`LIZARD_EFX_PREDICTOR_RAM` when compiling `proc.sv` for Efinity to use
-RAM10 primitives. Portable simulation uses inferred RAM. ECP5 synthesis
-uses block RAM attributes for the fast tables.
+### Predictor RAM inference
+
+The cached profiles use the shared [SynchronousRAM](../lizard/util/rtl/sync_ram.py)
+for the synchronous BTB, perceptron weights, jump targets and return-stack
+snapshots. Simulation and synthesis use the same generated `proc.sv`.
+There is no predictor-specific Verilog rewrite or compiler define.
+
+The array has independent read and write addresses, a registered read and
+no reset loop. When the addresses match on a write, the forwarding registers
+supply the new logical word on the next cycle. Keep this bypass outside the
+array. The [Titanium RAM10 write-first mode](https://www.efinixinc.com/docs/efinity-quantum-ti-primitives-ug-v2.0.pdf#page=24)
+requires the same address signals on both ports.
+
+- **i9** uses `--predictor-block-ram` to put the [Yosys block RAM attribute](https://yosyshq.readthedocs.io/projects/yosys/en/latest/using_yosys/synthesis/memory.html)
+  on the fast BTB and weight arrays. Yosys otherwise chooses distributed
+  RAM for these small tables.
+- **Ti375** uses `--predictor-lane-bits 20 --predictor-narrow-bits 2`.
+  The two-bit counters stay narrow. Other words occupy whole 20-bit lanes.
+  For example, a seven-bit weight uses one lane and a 35-bit target uses
+  two. Only the stored word is padded. Training, comparison and forwarding
+  keep their original widths. In the full demo, Efinity inferred 26 RAM10
+  blocks in 20-bit mode and one in two-bit mode for these tables.
+- **Ti375 wide** also uses `--gate-predictor-forward-data`. The forwarding
+  data register captures only on a write. Its hit bit updates every cycle.
+  This improves routing on the wide profile but reduced timing closure
+  on the 8 MiB profile.
+
+The [Efinity synthesis guide](https://www.efinixinc.com/docs/efinity-synthesis-v4.7.pdf)
+describes block selection and decomposition hints. Those hints alone
+preserved the total block count but left the weights in eight-bit mode.
+Check the inferred widths as well as the block count when changing the
+profile. The standalone cache adapters and uncached targets keep their
+default RAM layouts.
 
 ### Standalone cache adapters
 

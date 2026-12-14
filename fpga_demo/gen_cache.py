@@ -26,9 +26,13 @@ def demo_caches(profile, inspect=False, hints=True, data_address_bits=23):
                                distributed=True, inspect=inspect))
   if profile in ('ti375', 'ti375-doom'):
     overlap = profile == 'ti375'
+    # The 8 MiB cached SoC routes better with only the RAM10 byte enables.
+    # Keep the bank enable on the wider map and the archived profiles.
+    mask_only = overlap and not hints and data_address_bits == 23
     return (ICache(index_bits=11, line_bits=6, address_bits=23, ways=4),
             SplitPortDCache(index_bits=11, line_bits=6, address_bits=data_address_bits, ways=2,
-                            overlap=overlap, hints=overlap and hints, inspect=inspect))
+                            overlap=overlap, hints=overlap and hints, inspect=inspect,
+                            mask_only_writes=mask_only))
   raise ValueError('Unknown cache profile: {}'.format(profile))
 
 

@@ -1,11 +1,37 @@
 """Synchronous RAM with optional forwarding, read enables and byte masks."""
 
+import attr
 from pymtl import *
 from lizard.bitutil import clog2nz
 from lizard.util.rtl.interface import Interface, UseInterface
 from lizard.util.rtl.method import MethodSpec
 from lizard.util.rtl.register import Register, RegisterInterface
 from lizard.util.rtl.types import canonicalize_type
+
+
+@attr.s(frozen=True)
+class SynchronousRAMLayout(object):
+  """Physical choices for independent synchronous read and write ports.
+
+  lane_bits rounds the stored word up to whole lanes. Words no wider
+  than narrow_bits retain their natural width. gate_forward_data enables
+  the forwarding register only on writes. None of these choices affect
+  method widths, latency, or same-address behavior.
+  """
+
+  lane_bits = attr.ib(default=1)
+  narrow_bits = attr.ib(default=0)
+  gate_forward_data = attr.ib(default=False)
+
+  def __attrs_post_init__(s):
+    if s.lane_bits < 1 or s.narrow_bits < 0:
+      raise ValueError('Expected a positive lane width and nonnegative narrow width')
+
+  def storage_bits(s, width):
+    """Return the physical width for a logical word of width bits."""
+    if width <= s.narrow_bits:
+      return width
+    return ((width + s.lane_bits - 1) // s.lane_bits) * s.lane_bits
 
 
 class SynchronousRAMInterface(Interface):
@@ -17,6 +43,8 @@ class SynchronousRAMInterface(Interface):
   read_enable gates address sampling. byte_enable adds one mask bit
   per byte. Both require one read and one write port without forwarding.
   inspect adds a simulation-only asynchronous read to a 1R1W memory.
+  layout is an optional SynchronousRAMLayout for ungated 1R1W memories
+  with whole-word writes. The default keeps the logical word width.
   """
 
   def __init__(s,
@@ -27,9 +55,16 @@ class SynchronousRAMInterface(Interface):
                write_forwarding=False,
                read_enable=False,
                byte_enable=False,
-               inspect=False):
+               inspect=False,
+               layout=None):
     s.Addr = Bits(clog2nz(nwords))
     s.Data = canonicalize_type(dtype)
+    if layout is not None and (
+        num_read_ports != 1 or num_write_ports != 1 or read_enable or byte_enable):
+      raise ValueError('RAM layout requires ungated 1R1W whole-word access')
+    layout = layout or SynchronousRAMLayout()
+    s.StorageBits = layout.storage_bits(s.Data.nbits)
+    s.GateForwardData = write_forwarding and layout.gate_forward_data
     s.WriteForwarding = write_forwarding
     s.NumWords = nwords
     s.ReadEnable = read_enable
@@ -80,6 +115,15 @@ class SynchronousRAMInterface(Interface):
         ordering_chains=ordering_chains,
     )
 
+  def __str__(s):
+    # PyMTL specializes model names using the string form of an interface.
+    methods = super(SynchronousRAMInterface, s).__str__()
+    if s.StorageBits != s.Data.nbits:
+      methods += ' storage_bits={}'.format(s.StorageBits)
+    if s.GateForwardData:
+      methods += ' gate_forward_data'
+    return methods
+
 
 # https://people.ece.cornell.edu/land/courses/ece5760/DE1_SOC/HDL_style_qts_qii51007.pdf
 # Thanks Bruce Land, See 12-12
@@ -101,8 +145,14 @@ class SynchronousRAM(Model):
     nwords = s.interface.NumWords
     num_read_ports = len(s.read_result_data)
     num_write_ports = len(s.write_data)
-    s.regs = [Wire(s.interface.Data) for _ in range(nwords)]
-    if 'inspect' in interface.methods:
+    width = interface.Data.nbits
+    storage = Bits(interface.StorageBits) if interface.StorageBits != width else interface.Data
+    s.regs = [Wire(storage) for _ in range(nwords)]
+    if 'inspect' in interface.methods and interface.StorageBits != width:
+      @s.combinational
+      def inspect_word():
+        s.inspect_word.v = s.regs[s.inspect_index][0:width]
+    elif 'inspect' in interface.methods:
       @s.combinational
       def inspect_word():
         s.inspect_word.v = s.regs[s.inspect_index]
@@ -119,6 +169,8 @@ class SynchronousRAM(Model):
 
     if s.interface.ByteEnable or s.interface.ReadEnable:
       s._enabled_ports()
+    elif s.interface.StorageBits > s.interface.Data.nbits:
+      s._padded_ports()
     else:
       @s.tick_rtl
       def access_array():
@@ -128,7 +180,12 @@ class SynchronousRAM(Model):
 
     if s.interface.WriteForwarding:
       s.forward_hit = Register(RegisterInterface(1), reset_value=0)
-      s.forward_data = Register(RegisterInterface(s.interface.Data))
+      # A forwarded value can only be observed following a write. Some
+      # targets benefit from sharing the RAM's write enable with this register.
+      s.forward_data = Register(RegisterInterface(
+          s.interface.Data, enable=s.interface.GateForwardData))
+      if s.interface.GateForwardData:
+        s.connect(s.forward_data.write_call, s.write_call[0])
       s.forwarded_word = Wire(s.interface.Data)
       s.connect(s.forward_data.write_data, s.write_data[0])
       s.connect(s.read_result_data[0], s.forwarded_word)
@@ -141,6 +198,23 @@ class SynchronousRAM(Model):
                               else s.ram_word)
     else:
       s.connect(s.read_result_data[0], s.ram_word)
+
+  def _padded_ports(s):
+    # Keep the synchronous read full width. Trim the unused bits after its
+    # register so the mapper can see the desired physical RAM geometry.
+    width = s.interface.Data.nbits
+    padding = s.interface.StorageBits - width
+    s.raw_word = Wire(s.interface.StorageBits)
+
+    @s.combinational
+    def result():
+      s.ram_word.v = s.raw_word[0:width]
+
+    @s.tick_rtl
+    def access_padded():
+      if s.write_call[0]:
+        s.regs[s.write_addr[0]].n = concat(Bits(padding, 0), s.write_data[0])
+      s.raw_word.n = s.regs[s.set_read_address_addr[0]]
 
   def _enabled_ports(s):
     if s.interface.ByteEnable:

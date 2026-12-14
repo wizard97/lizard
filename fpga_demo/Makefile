@@ -56,16 +56,17 @@ CACHED_PREDICTOR := --rob 16 --predictor pipelined-precomputed-targets \
 I9_CACHED := --profile fpga-small --mem-issue 4 --prioritize-store-addresses \
     --alu-issue-time-wakeup --buffered-load-forwarding --oldest-ready-writeback \
     --pregs 48 --spec 2 --fast-btb-bits 6 --perceptron-index-bits 7 \
-    --perceptron-histories 0,6,20
+    --perceptron-histories 0,6,20 --predictor-block-ram
 TI375_CACHED := --profile fpga-large --pregs 45 --spec 4 --btb-bits 9 \
     --fast-btb-bits 7 --perceptron-index-bits 9 --perceptron-histories 0,4,8,12,20,32,48,64
 
 .PHONY: cached-i9 cached-ti375 cached-ti375-wide
-cached-i9: BOARD := i9
 cached-i9: CPU_FLAGS := $(I9_CACHED)
 cached-i9: CACHE_FLAGS := i9
-cached-ti375 cached-ti375-wide: BOARD := ti375
-cached-ti375 cached-ti375-wide: CPU_FLAGS := $(TI375_CACHED)
+# RAM10 has a 512 x 20 mode. The two-bit BTB counters already fit one narrow lane.
+cached-ti375 cached-ti375-wide: CPU_FLAGS := $(TI375_CACHED) --predictor-lane-bits 20 \
+    --predictor-narrow-bits 2
+cached-ti375-wide: CPU_FLAGS += --gate-predictor-forward-data
 cached-ti375: DATA_BITS := 23
 cached-ti375-wide: DATA_BITS := 25
 cached-ti375 cached-ti375-wide: CACHE_FLAGS = ti375 --no-hints --data-address-bits $(DATA_BITS)
@@ -75,7 +76,7 @@ cached-i9 cached-ti375 cached-ti375-wide:
 	mkdir -p "$(DIR)"
 	cd "$(DIR)" && unset PYTHONHOME && export PYTHONNOUSERSITE=1 PYTHONHASHSEED=0 PYTHONDONTWRITEBYTECODE=1 \
 	    XDG_CONFIG_HOME="$(DIR)/config" PYTHONPATH="$(REPO):$(PYMTL_SRC):$(PYMTL_DEPS)" && \
-	    "$(PYTHON2)" "$(DEMO)/common/gen_rtl.py" $(CPU_FLAGS) $(CACHED_PREDICTOR) --cached-board $(BOARD) && \
+	    "$(PYTHON2)" "$(DEMO)/common/gen_rtl.py" $(CPU_FLAGS) $(CACHED_PREDICTOR) && \
 	    "$(PYTHON2)" -m fpga_demo.gen_cache $(CACHE_FLAGS) > caches.sv
 	"$(PYTHON3)" "$(DEMO)/common/normalize_ports.py" "$(DIR)/proc.sv"
 	{ $(if $(DATA_BITS),echo '`define LIZARD_LINE_ADDR_BITS $(DATA_BITS)';) \
@@ -95,7 +96,7 @@ $(SOC_TESTS): check-%: %
 	    $(RISCV_PREFIX)gcc -nostdlib -march=$(RISCV_ARCH) -mabi=lp64 \
 	        -Wl,-Ttext=0x200,--no-relax $(SIM_FLAGS) "$(DEMO)/tests/cached_soc.S" -o program.elf && \
 	    $(RISCV_PREFIX)objcopy -j .text -O verilog program.elf program.hex && \
-	    $(VERILATOR) --binary --timing --assert -j $(THREADS) -Wno-fatal -Wno-USEBEFOREDECL \
+	    $(VERILATOR) --binary --timing --assert -j $(THREADS) -Wno-fatal -Wno-USEBEFOREDECL -Werror-IMPLICIT \
 	        $(SIM_FLAGS) -I"$(DEMO)/tests" --top-module cached_soc_tb \
 	        proc.sv caches.sv lizard_cached.sv "$(DEMO)/tests/cached_soc_tb.sv" && \
 	    obj_dir/Vcached_soc_tb

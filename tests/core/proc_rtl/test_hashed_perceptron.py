@@ -1,13 +1,22 @@
 """Exercise perceptron requests, training, and warmup."""
 
+import pytest
 from pymtl import SimulationTool
 
 from lizard.core.rtl.frontend.branch_predictor.hashed_perceptron import PipelinedHashedPerceptron
+from lizard.util.rtl.sync_ram import SynchronousRAMLayout
 
 
-def test_training_prediction_and_clear():
-  predictor = PipelinedHashedPerceptron(4, 5, (0, 2, 4), 4, 2, 23, 4)
+@pytest.mark.parametrize('layout', [
+    None, SynchronousRAMLayout(20), SynchronousRAMLayout(20, gate_forward_data=True)])
+def test_training_prediction_and_clear(layout):
+  predictor = PipelinedHashedPerceptron(
+      4, 5, (0, 2, 4), 4, 2, 23, 4, ram_layout=layout)
   predictor.elaborate()
+  storage_bits = layout.storage_bits(5) if layout else 5
+  for bank in predictor.banks:
+    assert bank.predict_ram.regs[0].nbits == storage_bits
+    assert bank.train_ram.regs[0].nbits == storage_bits
   sim = SimulationTool(predictor)
   sim.reset()
 

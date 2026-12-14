@@ -32,9 +32,12 @@ class PerceptronWeightBank(Model):
   Both requests hash their PC and selected history. Each read uses its own
   synchronous SRAM copy so training can overlap prediction. Writes update
   both copies, with same-edge forwarding handled by SynchronousRAM.
+  ram_layout controls the physical storage of both copies. All
+  arithmetic, including saturation, uses weight_bits.
   """
 
-  def __init__(s, index_bits, weight_bits, history_bits, length, bank):
+  def __init__(s, index_bits, weight_bits, history_bits, length, bank,
+               ram_layout=None):
     UseInterface(s, Interface([
         MethodSpec('request_prediction', args={'pc': XLEN, 'history': history_bits},
                    rets=None, call=False, rdy=False),
@@ -52,7 +55,9 @@ class PerceptronWeightBank(Model):
     weight_mask = (1 << weight_bits) - 1
     initial_weight = (BIAS_INITIAL_WEIGHT & weight_mask
                       if bank == BIAS_BANK else UNTRAINED_WEIGHT)
-    ram = SynchronousRAMInterface(weight_bits, 1 << index_bits, 1, 1, write_forwarding=True)
+    ram = SynchronousRAMInterface(
+        weight_bits, 1 << index_bits, 1, 1, write_forwarding=True,
+        layout=ram_layout)
     s.predict_ram = SynchronousRAM(ram)
     s.train_ram = SynchronousRAM(ram)
     s.prediction_index = Wire(index_bits)
@@ -122,7 +127,7 @@ class PipelinedHashedPerceptron(Model):
   """
 
   def __init__(s, index_bits, weight_bits, histories, threshold, capture_bits,
-               address_bits, clear_bits, lookahead=False):
+               address_bits, clear_bits, lookahead=False, ram_layout=None):
     """Configure the weight banks, training history, and lookup timing.
 
     Args:
@@ -142,6 +147,7 @@ class PipelinedHashedPerceptron(Model):
       lookahead: If True, start the weight read with the I-cache request and
         register the score sign when fetch accepts the response. If False,
         start the read on acceptance and return the direction the next cycle.
+      ram_layout: Optional SynchronousRAMLayout shared by all weight banks.
     """
     interface = PipelinedDirectionInterface()
     if lookahead:
@@ -176,7 +182,8 @@ class PipelinedHashedPerceptron(Model):
     s.saved_word = Wire(saved_bits)
     s.training_history = Wire(history_bits)
     s.write_banks = Wire(1)
-    s.banks = [PerceptronWeightBank(index_bits, weight_bits, history_bits, length, bank)
+    s.banks = [PerceptronWeightBank(index_bits, weight_bits, history_bits, length, bank,
+                                    ram_layout=ram_layout)
                for bank, length in enumerate(histories)]
 
     s.connect(s.predict_direction_valid, s.prediction_valid.read_data)

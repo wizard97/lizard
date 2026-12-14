@@ -40,13 +40,14 @@ class SplitPortDCache(Model):
   checks byte conflicts and releases acknowledged stores earlier.
   hints exposes a predicted load tag and admission status to the core.
   inspect adds a simulation-only byte lookup.
+  mask_only_writes uses the byte mask as the sole data bank write enable.
 
   The adapter must validate each line before returning its first beat.
   A load may consume its beat while the remaining words are installed.
   """
 
   def __init__(s, index_bits=11, line_bits=6, address_bits=23, ways=2,
-               overlap=True, hints=True, inspect=False):
+               overlap=True, hints=True, inspect=False, mask_only_writes=False):
     assert ways in (1, 2) and 4 <= line_bits <= 6
     s.index_bits = index_bits
     layout = Layout(index_bits, line_bits, ways, address_bits)
@@ -54,7 +55,7 @@ class SplitPortDCache(Model):
 
     s.queue = RequestQueue(layout, overlap)
     s.pipe = ProbePipeline(layout, overlap, hints)
-    s.arrays = CacheArrays(layout, inspect)
+    s.arrays = CacheArrays(layout, inspect, mask_only_writes)
     s.miss = MissEngine(layout)
 
     # Keep the CPU and memory contracts on the parent. Each method has a
