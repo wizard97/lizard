@@ -1,4 +1,6 @@
-# Uncached FPGA timing builds
+# FPGA builds
+
+## Uncached timing targets
 
 These builds connect Lizard's instruction, load, and store methods to the board's DRAM. The uncached controller schedules these requests on the physical DRAM word port, preserves load tags, and handles byte masks and alignment. The i9 uses the existing SDRAM controller. The Ti375 uses the board's hard LPDDR4 controller with an AXI word adapter. Both release core reset after clock startup and use a debug output as an LED signal. These are timing builds. The flow does not initialize DRAM or load firmware.
 
@@ -21,7 +23,64 @@ The i9 uses an ECP5-45K in CABGA381 at speed grade 6. The board PLL clocks the c
 
 Efinity's setup exports a Python 3 environment. The generator runs stock Python 2 with that environment removed. Ti375 builds use the C529 C4 timing model and the original LPDDR4 PHY and a dedicated 165 MHz AXI PLL. Default seed 37 with two routing threads reached 165.180 MHz with +0.007 ns setup and +0.012 ns hold slack at 165 MHz. Read the axi0_ACLK Fmax and timing slack in ti375/outflow/lizard_ti375_dram.timing.rpt, total usage in lizard_ti375_dram.place.rpt, and per-hierarchy usage in lizard_ti375_dram.hier_util.rpt.
 
-## Cached demo wrappers
+## Cached SoC targets
+
+The cached targets generate `proc.sv`, `caches.sv` and `lizard_cached.sv` in
+`OUT/<target>/`. Compile all three together and instantiate `lizard_cached`.
+The wrapper stops at the board memory and debug interfaces. The caller supplies
+the controller, boot image, clocks and peripherals.
+
+| Target | I-cache | D-cache | Cacheable data range |
+| --- | --- | --- | --- |
+| `cached-i9` | 16 KiB, 4 ways | 16 KiB, direct mapped | 0–8 MiB |
+| `cached-ti375` | 32 KiB, 4 ways | 32 KiB, 2 ways | 0–8 MiB |
+| `cached-ti375-wide` | 32 KiB, 4 ways | 32 KiB, 2 ways | 0–32 MiB |
+
+Upper bounds are exclusive. Instruction fetches stay within 8 MiB.
+Both Ti375 targets enable overlapping data accesses with speculative load
+wakeup disabled. The processor's existing buffered load forwarding and
+issue-time ALU wakeup stay enabled on both boards.
+
+```sh
+make -C fpga_demo cached-i9 cached-ti375 cached-ti375-wide \
+    PYMTL_SRC="$PYMTL_SRC" PYMTL_DEPS="$PYMTL_DEPS"
+make -C fpga_demo check-cached PYMTL_SRC="$PYMTL_SRC" PYMTL_DEPS="$PYMTL_DEPS"
+```
+
+`check-cached` regenerates each target and runs a small RV64 program from
+0x200 using Verilator 5, a bare-metal RISC-V GCC and objcopy. Set
+`RISCV_PREFIX` for a different toolchain prefix. Use `RISCV_ARCH=rv64im`
+with GCC 8, which predates the separate Zicsr and Zifencei extensions.
+The test covers partial writes, dirty conflicts, self-modifying code with
+`fence.i`, MMIO and independent stalls. The wide test also writes above
+the 8 MiB boundary and checks that the low address remains intact.
+
+### Board interface
+
+A method call completes on the active clock edge. Offer ready independently
+of call. Port 0 serves instruction refills and port 1 serves data requests.
+Both use the processor's packed MemMsg layout checked by
+[gen_rtl.py](common/gen_rtl.py). The debug bus exposes processor CSR I/O.
+
+- The i9 uses 16-byte lines with one 64-bit reply per memory request.
+  Committed stores have priority over loads. A two-entry FIFO bypasses
+  when empty and drains before a fence starts.
+- The Ti375 uses 64-byte lines with separate CPU load and store handshakes.
+  An instruction request gets one beat. A primary data refill gets eight
+  ordered 64-bit beats for one aligned request. Uncached accesses get one
+  reply. A secondary miss and a dirty eviction each have a dedicated
+  512-bit channel. Accept a line on `valid && ready`, then pulse `done`
+  with the result and failure flag. Hold read data through installation.
+  Preserve the full byte address on every path, including bits 24 and 23
+  on the wide target.
+
+The cached profiles select the hashed perceptron predictor and map its
+synchronous arrays in [predictor_ram.py](common/predictor_ram.py). Define
+`LIZARD_EFX_PREDICTOR_RAM` when compiling `proc.sv` for Efinity to use
+RAM10 primitives. Portable simulation uses inferred RAM. ECP5 synthesis
+uses block RAM attributes for the fast tables.
+
+### Standalone cache adapters
 
 [gen_cache.py](gen_cache.py) instantiates the [shared caches](../lizard/cache/README.md)
 and emits the `lizard_icache` and `lizard_dcache` adapters used by the game
@@ -43,6 +102,7 @@ export PYTHONHASHSEED=0
 python2 -m fpga_demo.gen_cache i9 > /tmp/i9-caches.sv
 python2 -m fpga_demo.gen_cache ti375-doom > /tmp/ti375-doom-caches.sv
 python2 -m fpga_demo.gen_cache ti375 > /tmp/ti375-caches.sv
+python2 -m fpga_demo.gen_cache ti375 --no-hints --data-address-bits 25 > /tmp/ti375-wide.sv
 python2 -m fpga_demo.gen_cache ti375 --inspect > /tmp/ti375-sim-caches.sv
 python2 fpga_demo/tests/compare.py
 ```
@@ -65,9 +125,9 @@ python2 fpga_demo/tests/compare.py --seed 97 \
   --efx-ram10 "$EFINITY_HOME/sim_models/verilog/efx_ram10.v" ti375 ti375-doom
 ```
 
-### Ti375 Doom at 165 MHz
+### Archived Ti375 Doom timing with speculative load wakeup
 
-Use the `ti375` profile for the P1 HDMI demo with speculative load wakeup.
+The following historical results use the `ti375` profile with speculative load wakeup.
 The timing comparison used the archived processor based on `2548a29` with
 `LIZARD_EFX_PREDICTOR_RAM` enabled. Only the two cache sources changed.
 The uncached timing target at the top of this page builds a different system.

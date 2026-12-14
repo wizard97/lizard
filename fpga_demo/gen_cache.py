@@ -10,21 +10,25 @@ from pymtl.tools.translation import verilog
 from lizard.cache import DirectMappedDCache, ICache, SplitPortDCache
 
 
-def demo_caches(profile, inspect=False):
+def demo_caches(profile, inspect=False, hints=True, data_address_bits=23):
   """Build the instruction and data caches for one board profile.
 
   profile selects i9, ti375-doom or ti375. inspect adds an asynchronous
   D-cache byte read for the simulator. Leave it disabled for synthesis.
+  hints=False suppresses the ti375 wakeup interface while retaining overlap.
+  data_address_bits selects the Ti375 cacheable RAM range, not its capacity.
   """
   if profile == 'i9':
+    if data_address_bits != 23:
+      raise ValueError('Wider data addresses require Ti375')
     return (ICache(index_bits=10, line_bits=4, address_bits=23, ways=4),
             DirectMappedDCache(index_bits=10, line_bits=4, address_bits=23,
                                distributed=True, inspect=inspect))
   if profile in ('ti375', 'ti375-doom'):
-    latest = profile == 'ti375'
+    overlap = profile == 'ti375'
     return (ICache(index_bits=11, line_bits=6, address_bits=23, ways=4),
-            SplitPortDCache(index_bits=11, line_bits=6, address_bits=23, ways=2,
-                            overlap=latest, hints=latest, inspect=inspect))
+            SplitPortDCache(index_bits=11, line_bits=6, address_bits=data_address_bits, ways=2,
+                            overlap=overlap, hints=overlap and hints, inspect=inspect))
   raise ValueError('Unknown cache profile: {}'.format(profile))
 
 
@@ -125,8 +129,12 @@ def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('profile', choices=['i9', 'ti375', 'ti375-doom'])
   parser.add_argument('--inspect', action='store_true', help='add simulator-only D-cache byte probe')
+  parser.add_argument('--no-hints', dest='hints', action='store_false',
+                      help='omit speculative load hints on the overlapping Ti375 cache')
+  parser.add_argument('--data-address-bits', type=int, choices=(23, 25), default=23)
   args = parser.parse_args()
-  icache, dcache = demo_caches(args.profile, inspect=args.inspect)
+  icache, dcache = demo_caches(args.profile, inspect=args.inspect, hints=args.hints,
+                                  data_address_bits=args.data_address_bits)
   print(translate([('lizard_icache_rtl', icache), ('lizard_dcache_rtl', dcache)]))
   print(board_module('icache', icache))
   print(board_module('dcache', dcache))

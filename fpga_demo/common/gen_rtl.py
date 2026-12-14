@@ -151,7 +151,10 @@ parser.add_argument('--load-slots', type=int, choices=(1, 2, 4))
 parser.add_argument('--spec', dest='speculation_depth', type=int)
 parser.add_argument('--multiply-stages', type=int, choices=(1, 2, 4))
 
+parser.add_argument('--cached-board', choices=['i9', 'ti375'], default=None,
+                    help='map the cached board predictor memories to FPGA RAM')
 overrides = vars(parser.parse_args())
+cached_board = overrides.pop('cached_board')
 if 'predictor_mode' in overrides:
     overrides['predictor_mode'] = PredictorMode(overrides['predictor_mode'])
 if 'direction_predictor' in overrides:
@@ -162,6 +165,9 @@ if 'store_forwarding_mode' in overrides:
 profile = PROFILES[overrides.pop('profile')]
 i9_128_layout = overrides.pop('i9_128_layout')
 config = attr.evolve(general.DefaultConfig(profile), **overrides)
+if cached_board and not (config.perceptron_lookahead and config.ras_bram and
+                         config.jump_target_index_bits and config.parallel_btb):
+    parser.error('--cached-board requires the cached predictor flags from fpga_demo/Makefile.')
 if (config.integer_issue_slots < 2 or config.memory_issue_slots < 2 or
         config.rob_size < 2 or config.rob_size & (config.rob_size - 1)):
     parser.error('Use at least two slots per queue and a power-of-two ROB.')
@@ -240,5 +246,9 @@ verilog.translate(cpu, source)
 # Match upstream gen_verilog.py's SystemVerilog conversion.
 rtl = re.sub(r'\b(?:wire|reg)\b', 'logic', source.getvalue())
 rtl = re.sub(r'^`default_nettype[^\n]*\n', '', rtl, flags=re.M)
+if cached_board:
+    from predictor_ram import map_predictor_memories
+    rtl = map_predictor_memories(rtl, cpu.btb, cached_board)
+
 with open('proc.sv', 'w') as output:
     output.write(rtl)
